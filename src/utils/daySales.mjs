@@ -61,8 +61,9 @@ export function salesForRegister(c) {
     const qst = given(c.posTVQ) ? toCents(c.posTVQ) : Math.round(taxable * QST_RATE);
     return {
       source: 'pos', gross, discounts, refunds, net, taxable, nonTaxable, gst, qst,
-      // What the POS rang in all, tax included (its own total line).
-      total: gross + gst + qst,
+      // What the POS collected, tax included: the same figure the drawer is
+      // checked against (posTotalCents in registerCash.mjs).
+      total: net + gst + qst,
       cards,
       deliveries: given(c.posLivraisons) ? toCents(c.posLivraisons) : (given(c.livraisons) ? toCents(c.livraisons) : 0),
     };

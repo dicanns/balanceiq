@@ -1,24 +1,25 @@
+import { posTotalCents, posTotalOf } from '../utils/registerCash.mjs';
+
 /**
  * Simple variance formula (current behavior).
  *
  * variance = physicalCash - expectedCash
  * physicalCash = finalCash + deposits
- * expectedCash = (posVentes + posTPS + posTVQ - posLivraisons) - interac
+ * expectedCash = (POS total - posLivraisons) - interac, where the POS total is
+ * sales less discounts and refunds, plus taxes (posTotalCents in registerCash.mjs)
  *
  * Returns null when inputs are insufficient.
  */
 function computeRegisterVariance(cash, effectiveFloatCents = null) {
   const posVentes = cash.posVentes ?? null;
   if (posVentes === null) return null;
-  const posTPS = cash.posTPS ?? 0;
-  const posTVQ = cash.posTVQ ?? 0;
   const posLivraisons = cash.posLivraisons ?? 0;
   const interac = cash.interac ?? 0;
   const finalCash = cash.finalCash ?? null;
   if (finalCash === null) return null;
 
   const float_ = effectiveFloatCents != null ? effectiveFloatCents / 100 : (cash.float ?? 0);
-  const posT = posVentes + posTPS + posTVQ;
+  const posT = posTotalOf(cash);
   const expectedCash = posT - posLivraisons - interac + float_;
   const physCash = finalCash + (cash.deposits ?? 0);
   return physCash - expectedCash;
@@ -53,8 +54,6 @@ function computeAdvancedRegisterVariance(cash, advFields, safeDropsTotalCents, o
 
   const posVentes = cash.posVentes ?? null;
   if (posVentes === null) return null;
-  const posTPS = cash.posTPS ?? 0;
-  const posTVQ = cash.posTVQ ?? 0;
   const posLivraisons = cash.posLivraisons ?? 0;
   const interac = cash.interac ?? 0;
   const finalCash = cash.finalCash ?? null;
@@ -62,7 +61,7 @@ function computeAdvancedRegisterVariance(cash, advFields, safeDropsTotalCents, o
 
   const physCashCents = Math.round(finalCash * 100) + Math.round((cash.deposits ?? 0) * 100);
 
-  const posT_cents     = Math.round((posVentes + posTPS + posTVQ) * 100);
+  const posT_cents     = posTotalCents(cash);
   const deliveryCents  = Math.round(posLivraisons * 100);
   const interacCents   = Math.round(interac * 100);
   const expectedCashSalesCents = posT_cents - deliveryCents - interacCents;

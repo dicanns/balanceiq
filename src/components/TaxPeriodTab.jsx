@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import QuebecTaxWizard from './QuebecTaxWizard.jsx';
+import { savedFiguresFrom } from '../utils/taxPeriod.mjs';
 
 const UI = {
   fr: {
@@ -64,6 +65,15 @@ const UI = {
     closeAction: 'Fermer la période',
     periodSaved: 'Période enregistrée.',
     periodFiled: 'Déclaration marquée comme produite.',
+    collectedSources: (register, invoices, bank) => `Provenance TPS : ${register} fermetures de caisse · ${invoices} factures et chèques · ${bank} dépôts bancaires codés en vente`,
+    doubleCountTitle: 'La même taxe est peut-être comptée deux fois',
+    doubleCount: (n, tps, tvq) => `Cette période contient les taxes de vos fermetures de caisse et celles de ${n} dépôt${n > 1 ? 's' : ''} bancaire${n > 1 ? 's' : ''} codé${n > 1 ? 's' : ''} en vente (${tps} TPS · ${tvq} TVQ). Si ces dépôts sont l'argent de vos ventes en caisse ou par carte, leur taxe est déjà dans la fermeture : retirez la TPS/TVQ de ces lignes dans Banque, puis recalculez.`,
+    filedFrozen: 'Cette période est produite : ses chiffres sont figés.',
+    refusedFiled: (a, b) => `La période ${a} à ${b} est déjà produite. Ses chiffres ne peuvent plus être modifiés.`,
+    refusedOverlap: (a, b) => `Ces mois font partie d'une déclaration déjà produite (${a} à ${b}). Ils ne peuvent pas être enregistrés une seconde fois.`,
+    refusedOther: 'La période n\'a pas pu être enregistrée.',
+    changedOpen: (tps, tvq) => `Les livres ont changé depuis l'enregistrement : ${tps} TPS · ${tvq} TVQ. Calculez et enregistrez de nouveau avant de produire.`,
+    changedFiled: (tps, tvq) => `Les livres ont changé depuis la production : ${tps} TPS · ${tvq} TVQ. Les chiffres produits sont conservés. Déclarez cet écart à Revenu Québec (déclaration modifiée ou prochaine déclaration).`,
     vaultBlocker: (n) => `Fermeture bloquée : ${n} facture(s) d'achat >100 $ avec CTI sans document au coffre-fort. Joignez les pièces justificatives avant de continuer.`,
   },
   en: {
@@ -128,11 +138,22 @@ const UI = {
     closeAction: 'Close period',
     periodSaved: 'Period saved.',
     periodFiled: 'Filing marked as submitted.',
+    collectedSources: (register, invoices, bank) => `GST sources: ${register} daily closes · ${invoices} invoices and cheques · ${bank} bank deposits coded as sales`,
+    doubleCountTitle: 'The same tax may be counted twice',
+    doubleCount: (n, tps, tvq) => `This period holds the tax from your daily closes and the tax on ${n} bank deposit${n > 1 ? 's' : ''} coded as a sale (${tps} GST · ${tvq} QST). If those deposits are the money from your till or card sales, their tax is already in the daily close: remove the GST/QST from those lines in Bank, then compute again.`,
+    filedFrozen: 'This period is filed: its figures are frozen.',
+    refusedFiled: (a, b) => `The period ${a} to ${b} is already filed. Its figures can no longer be changed.`,
+    refusedOverlap: (a, b) => `These months are part of a return already filed (${a} to ${b}). They cannot be saved a second time.`,
+    refusedOther: 'The period could not be saved.',
+    changedOpen: (tps, tvq) => `The books have changed since this was saved: ${tps} GST · ${tvq} QST. Compute and save again before filing.`,
+    changedFiled: (tps, tvq) => `The books have changed since this was filed: ${tps} GST · ${tvq} QST. The filed figures are kept. Report the difference to Revenu Québec (amended return or your next return).`,
     vaultBlocker: (n) => `Close blocked: ${n} bill(s) over $100 with ITC claimed have no vault document. Attach supporting documents before continuing.`,
   },
 };
 
-const fmt = n => n == null ? '-' : `${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+// A change is shown with its direction: +12.00 more to remit, -12.00 less.
+const fmtSigned = n => (n > 0 ? '+' : '') + fmt(n);
+const fmt = n => n == null ? '-' :`${n < 0 ? '-' : ''}$${Math.abs(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
 const fmtPct = n => n == null ? '-' : `${(n * 100).toFixed(3)}%`;
 
 function today() {
@@ -356,6 +377,13 @@ export default function TaxPeriodTab({ lang }) {
     }
   }, [pStart, pEnd]);
 
+  // A refusal from the main process, in the operator's language.
+  const refusalText = useCallback((r) => {
+    if (r?.code === 'period_filed' || r?.code === 'already_filed') return T.refusedFiled(r.periodStart, r.periodEnd);
+    if (r?.code === 'overlaps_filed') return T.refusedOverlap(r.periodStart, r.periodEnd);
+    return T.refusedOther;
+  }, [T]);
+
   const doSave = useCallback(async () => {
     if (!window.api?.tax || !computed) return;
 
@@ -382,18 +410,15 @@ export default function TaxPeriodTab({ lang }) {
 
     setLoading(true);
     try {
-      await window.api.tax.period.save({
-        periodType, periodStart: pStart, periodEnd: pEnd,
-        // Boxes 105/205 are tax collected plus adjustments (a bad debt recovered),
-        // 108/208 are credits plus adjustments (a bad debt written off), so the
-        // saved period and the printed sheet carry them inside those totals.
-        tpsCollected: computed.tpsCollected + (computed.tpsBadDebtRecovered || 0),
-        tvqCollected: computed.tvqCollected + (computed.tvqBadDebtRecovered || 0),
-        tpsCti: computed.tpsCti + (computed.tpsBadDebtWrittenOff || 0),
-        tvqRti: computed.tvqRti + (computed.tvqBadDebtWrittenOff || 0),
-        netTpsOwed: computed.netTpsOwed, netTvqOwed: computed.netTvqOwed,
-        supplies: computed.supplies,
+      // The figures a period keeps are worked out in one place (taxPeriod.mjs).
+      const saved = await window.api.tax.period.save({
+        periodType, periodStart: pStart, periodEnd: pEnd, ...savedFiguresFrom(computed),
       });
+      if (saved && saved.ok === false) {
+        setFlash(refusalText(saved));
+        setTimeout(() => setFlash(''), 9000);
+        return;
+      }
       setFlash(T.periodSaved);
       setTimeout(() => setFlash(''), 3000);
       setComputed(null);
@@ -404,19 +429,27 @@ export default function TaxPeriodTab({ lang }) {
     } finally {
       setLoading(false);
     }
-  }, [computed, periodType, pStart, pEnd, T, loadPeriods]);
+  }, [computed, periodType, pStart, pEnd, T, loadPeriods, refusalText]);
 
   const doMarkFiled = useCallback(async (period) => {
     if (!window.api?.tax) return;
     const confirmNum = window.prompt(T.markFiledConfirm, '') ?? null;
     if (confirmNum === null) return;
     try {
-      await window.api.tax.period.markFiled(period.id, confirmNum, null);
-      setFlash(T.periodFiled);
-      setTimeout(() => setFlash(''), 3000);
+      const filed = await window.api.tax.period.markFiled(period.id, confirmNum, null);
+      if (filed && filed.ok === false) {
+        setFlash(refusalText(filed));
+        setTimeout(() => setFlash(''), 9000);
+      } else {
+        setFlash(T.periodFiled);
+        setTimeout(() => setFlash(''), 3000);
+      }
       await loadPeriods();
-    } catch (e) {}
-  }, [T, loadPeriods]);
+    } catch (e) {
+      setFlash(T.refusedOther);
+      setTimeout(() => setFlash(''), 9000);
+    }
+  }, [T, loadPeriods, refusalText]);
 
   const doExportFPZ = useCallback((period) => {
     const html = buildFPZ500HTML(period, T, lang, company);
@@ -610,6 +643,17 @@ export default function TaxPeriodTab({ lang }) {
                 <span style={labelStyle}>{T.tvqCollected} (9,975%)</span>
                 <span style={valueStyle}>{fmt(computed.tvqCollected)}</span>
               </div>
+              {computed.tpsCollected > 0 && (
+                <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                  {T.collectedSources(fmt(computed.tpsCollectedFromRegister || 0), fmt(computed.tpsCollectedFromInvoices || 0), fmt(computed.tpsCollectedFromBank || 0))}
+                </div>
+              )}
+              {computed.doubleCountRisk && (
+                <div style={{ fontSize: 11, color: '#f59e0b', padding: '7px 10px', borderRadius: 5, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.3)', margin: '8px 0 2px', lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 2 }}>⚠ {T.doubleCountTitle}</div>
+                  {T.doubleCount(computed.bankSaleCount || 0, fmt(computed.tpsCollectedFromBank || 0), fmt(computed.tvqCollectedFromBank || 0))}
+                </div>
+              )}
               <div style={{ ...rowStyle, marginTop: 6 }}>
                 <span style={labelStyle}>{T.tpsCti} ({computed.billCount} {T.billCount})</span>
                 <span style={greenValue}>{fmt(computed.tpsCti)}</span>
@@ -692,6 +736,14 @@ export default function TaxPeriodTab({ lang }) {
                 <div style={{ fontSize: 10, color: '#10b981', marginBottom: 6 }}>
                   ✓ {T.filedAt}: {new Date(p.filed_at).toLocaleDateString(lang === 'en' ? 'en-CA' : 'fr-CA')}
                   {p.confirmation_number ? ` - ${p.confirmation_number}` : ''}
+                </div>
+              )}
+              {p.status === 'filed' && (
+                <div style={{ fontSize: 10, color: '#64748b', marginBottom: 6 }}>{T.filedFrozen}</div>
+              )}
+              {p.changed && (
+                <div style={{ fontSize: 10.5, color: '#f59e0b', padding: '6px 9px', borderRadius: 5, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', marginBottom: 6, lineHeight: 1.45 }}>
+                  ⚠ {(p.status === 'filed' ? T.changedFiled : T.changedOpen)(fmtSigned(p.changed.gst), fmtSigned(p.changed.qst))}
                 </div>
               )}
               <div style={{ display: 'flex', gap: 6 }}>

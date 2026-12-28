@@ -46,12 +46,12 @@ describe('HONEST-002 POS list', () => {
   const m = /const POS_WITH_IMPORT=\[([^\]]*)\]/.exec(APP);
   const offered = m ? m[1].split(',').map(s => s.trim().replace(/'/g, '')) : [];
 
-  it('every POS offered has a fetch branch in the main process', () => {
+  it('every POS offered can be fetched, and nothing else is', async () => {
     expect(offered.length).toBeGreaterThan(0);
-    const handler = MAIN.slice(MAIN.indexOf("ipcMain.handle('pos:fetchDailySales'"));
-    const body = handler.slice(0, handler.indexOf("return { error: 'Unknown POS type' }"));
-    for (const id of offered) expect(body.includes(`posType === '${id}'`), id).toBe(true);
-    expect(body.includes("posType === 'maitred'")).toBe(false);
+    const { POS_FETCHERS } = await import('../../services/pos/fetchDay.mjs');
+    expect([...offered].sort()).toEqual([...POS_FETCHERS].sort());
+    expect(POS_FETCHERS).not.toContain('maitred');
+    expect(MAIN).toMatch(/ipcMain\.handle\('pos:fetchDailySales'[\s\S]{0,700}fetchPosDay\(/);
   });
 
   it("Maitre D' is not offered unless a key was already saved", () => {

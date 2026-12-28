@@ -62,9 +62,12 @@ describe('posDayBounds', () => {
 });
 
 describe('the POS import uses it', () => {
-  it('POS-DAY-009 no fixed winter offset is left in the main process', () => {
+  it('POS-DAY-009 no fixed winter offset is left where a day is fetched', () => {
     const main = fs.readFileSync(path.resolve(__dirname, '../../../main.js'), 'utf8');
+    const fetchDay = fs.readFileSync(path.resolve(__dirname, '../../services/pos/fetchDay.mjs'), 'utf8');
     expect(main.includes('-05:00')).toBe(false);
-    expect(main.includes('posDayBounds(dateStr)')).toBe(true);
+    expect(fetchDay.includes('-05:00')).toBe(false);
+    // Each POS takes its day from the one definition.
+    expect((fetchDay.match(/posDayBounds\(dateStr\)/g) || []).length).toBe(3);
   });
 });

@@ -1735,6 +1735,43 @@ const MIGRATIONS = [
       )`).run();
     },
   },
+  {
+    version: 54,
+    // Additive: one empty column and a trigger. Rows from an older backup fit as they are.
+    restoreSafe: true,
+    description: 'A filed GST/QST period keeps the figures it was filed with. "Mark as filed" only '
+      + 'set a status: the figures could still be overwritten. The period now stores what was '
+      + 'filed, and the database refuses a change to it.',
+    up: (database) => {
+      const cols = database.prepare(`PRAGMA table_info(tax_periods)`).all().map(c => c.name);
+      if (!cols.length) return;
+      if (!cols.includes('snapshot_json')) {
+        database.prepare(`ALTER TABLE tax_periods ADD COLUMN snapshot_json TEXT`).run();
+      }
+      // The confirmation number, the payment date and the notes can still be
+      // filled in after filing; the figures, the dates and the status cannot.
+      database.prepare(`CREATE TRIGGER IF NOT EXISTS tax_periods_filed_frozen
+        BEFORE UPDATE ON tax_periods
+        FOR EACH ROW WHEN OLD.status = 'filed' AND (
+             NEW.status        IS NOT OLD.status
+          OR NEW.period_type   IS NOT OLD.period_type
+          OR NEW.period_start  IS NOT OLD.period_start
+          OR NEW.period_end    IS NOT OLD.period_end
+          OR NEW.tps_collected IS NOT OLD.tps_collected
+          OR NEW.tvq_collected IS NOT OLD.tvq_collected
+          OR NEW.tps_cti       IS NOT OLD.tps_cti
+          OR NEW.tvq_rti       IS NOT OLD.tvq_rti
+          OR NEW.net_tps_owed  IS NOT OLD.net_tps_owed
+          OR NEW.net_tvq_owed  IS NOT OLD.net_tvq_owed
+          OR NEW.supplies      IS NOT OLD.supplies
+          OR NEW.filed_at      IS NOT OLD.filed_at
+          OR NEW.snapshot_json IS NOT OLD.snapshot_json
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'A filed tax period cannot be changed');
+        END`).run();
+    },
+  },
 ];
 
 // kv_store keys that hold a whole list of documents, and the kind each one is

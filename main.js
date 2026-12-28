@@ -11,7 +11,9 @@ if (!app.isPackaged) { try { require('dotenv').config(); } catch(_) {} }
 // at build time; without it every crash in this process went unreported.
 // Nothing leaves without passing the scrubber.
 const { scrubEvent, scrubBreadcrumb } = require('./src/services/sentryScrub.mjs');
-const { posDayBounds } = require('./src/utils/posDay.mjs');
+const { fetchPosDay } = require('./src/services/pos/fetchDay.mjs');
+const { SQUARE_VERSION } = require('./src/services/pos/square.mjs');
+const { SHOPIFY_API_VERSION } = require('./src/services/pos/shopify.mjs');
 const { caaPriceCentsFromHtml, plausiblePumpPrice } = require('./src/utils/gasPrice.mjs');
 function sentryDsn() {
   if (process.env.SENTRY_DSN) return process.env.SENTRY_DSN;
@@ -83,7 +85,7 @@ const {
   bankLinesForBillAmount,
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
-  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList,
+  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
   taxSuspenseList, taxSuspenseClassifyAsCashExpense, taxSuspenseReverseCategorization,
   taxProfileList, taxProfileUpsert, taxProfileDelete,
   taxRegistrationGet, taxRegistrationSave,
@@ -437,9 +439,9 @@ function netRequest(opts) {
       res.on('end', () => {
         try {
           const body = Buffer.concat(chunks).toString('utf-8');
-          resolve({ status: res.statusCode, body: JSON.parse(body) });
+          resolve({ status: res.statusCode, headers: res.headers || {}, body: JSON.parse(body) });
         } catch {
-          resolve({ status: res.statusCode, body: {} });
+          resolve({ status: res.statusCode, headers: res.headers || {}, body: {} });
         }
       });
       res.on('error', () => resolve({ status: 0, body: {} }));
@@ -474,7 +476,7 @@ async function exchangePosOAuthCode(posType, code, shopDomain) {
     const res = await netRequest({
       method: 'POST',
       url: `${posBaseUrl('square')}/oauth2/token`,
-      headers: { 'Content-Type': 'application/json', 'Square-Version': '2024-02-28' },
+      headers: { 'Content-Type': 'application/json', 'Square-Version': SQUARE_VERSION },
       data: body,
     });
     if (res.status === 200 && res.body.access_token) {
@@ -573,7 +575,7 @@ async function savePosToken(posType, tokenData) {
         const listRes = await netRequest({
           method: 'GET',
           url: `${posBaseUrl('square')}/v2/merchants`,
-          headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': '2024-02-28' },
+          headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': SQUARE_VERSION },
         });
         const first = listRes.body?.merchants?.[0];
         if (first) { merchantName = first.business_name || merchantName; resolvedMerchantId = first.id; }
@@ -581,14 +583,14 @@ async function savePosToken(posType, tokenData) {
         const merchantRes = await netRequest({
           method: 'GET',
           url: `${posBaseUrl('square')}/v2/merchants/${tokenData.merchantId}`,
-          headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': '2024-02-28' },
+          headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': SQUARE_VERSION },
         });
         merchantName = merchantRes.body?.merchant?.business_name || merchantName;
       }
       const locsRes = await netRequest({
         method: 'GET',
         url: `${posBaseUrl('square')}/v2/locations`,
-        headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': '2024-02-28' },
+        headers: { Authorization: `Bearer ${tokenData.accessToken}`, 'Square-Version': SQUARE_VERSION },
       });
       locations = (locsRes.body?.locations || []).map(l => ({ id: l.id, name: l.name }));
       // Fall back to first location name if merchant name still unknown
@@ -620,7 +622,7 @@ async function savePosToken(posType, tokenData) {
     try {
       const shopRes = await netRequest({
         method: 'GET',
-        url: `https://${tokenData.shopDomain}/admin/api/2024-01/shop.json`,
+        url: `https://${tokenData.shopDomain}/admin/api/${SHOPIFY_API_VERSION}/shop.json`,
         headers: { 'X-Shopify-Access-Token': tokenData.accessToken },
       });
       shopName = shopRes.body?.shop?.name || shopName;
@@ -1506,7 +1508,7 @@ ipcMain.handle('pos:testConnection', async (_event, posType) => {
     if (posType === 'square') {
       const url = `${posBaseUrl('square')}/v2/locations`;
       console.log('[pos:testConnection] square url:', url, 'merchant:', cred.merchantName || '(unknown)');
-      const res = await netRequest({ method: 'GET', url, headers: { Authorization: `Bearer ${cred.accessToken}`, 'Square-Version': '2024-02-28' } });
+      const res = await netRequest({ method: 'GET', url, headers: { Authorization: `Bearer ${cred.accessToken}`, 'Square-Version': SQUARE_VERSION } });
       console.log('[pos:testConnection] square status:', res.status, 'body keys:', Object.keys(res.body||{}));
       const ok = res.status === 200;
       const name = ok ? (res.body?.locations?.[0]?.name || cred.merchantName || 'Square') : undefined;
@@ -1522,143 +1524,29 @@ ipcMain.handle('pos:testConnection', async (_event, posType) => {
       return { connected: res.status === 200, merchantName: res.body?.name };
     }
     if (posType === 'shopify') {
-      const res = await netRequest({ method: 'GET', url: `https://${shopifyShopDomain(cred.shopDomain) || 'invalid.myshopify.com.invalid'}/admin/api/2024-01/shop.json`, headers: { 'X-Shopify-Access-Token': cred.accessToken } });
+      const res = await netRequest({ method: 'GET', url: `https://${shopifyShopDomain(cred.shopDomain) || 'invalid.myshopify.com.invalid'}/admin/api/${SHOPIFY_API_VERSION}/shop.json`, headers: { 'X-Shopify-Access-Token': cred.accessToken } });
       return { connected: res.status === 200, merchantName: res.body?.shop?.name };
     }
   } catch (err) { return { connected: false, error: err.message }; }
   return { connected: false };
 });
 
+// One day of sales from the connected POS. The reading itself is in
+// src/services/pos/ (fetchDay.mjs and one file per POS); this hands it the stored
+// token and the request function, so the token stays in the main process.
 ipcMain.handle('pos:fetchDailySales', async (_event, posType, dateStr) => {
-  const stored = JSON.parse(secretGet('pos-credentials')?.value || '{}');
-  const cred = stored[posType];
-  if (!cred?.accessToken) return { error: 'POS not connected' };
-  try {
-    if (posType === 'square') {
-      const { begin, end } = posDayBounds(dateStr);
-      const registers = [];
-      for (const loc of (cred.locations || [{ id: null, name: cred.merchantName }])) {
-        const params = new URLSearchParams({ begin_time: begin, end_time: end, limit: '200' });
-        if (loc.id) params.set('location_id', loc.id);
-        const res = await netRequest({ method: 'GET', url: `${posBaseUrl('square')}/v2/payments?${params}`, headers: { Authorization: `Bearer ${cred.accessToken}`, 'Square-Version': '2024-02-28' } });
-        const payments = (res.body?.payments || []).filter(p => p.status === 'COMPLETED');
-        let totalCents = 0, deliveryCents = 0, tipCents = 0;
-        let pVisa = 0, pMC = 0, pDebit = 0, pAmex = 0, pCash = 0, pOther = 0;
-        const hourlyMap = {};
-        for (const p of payments) {
-          const amt = p.amount_money?.amount ?? 0;
-          const tip = p.tip_money?.amount ?? 0;
-          const net = amt - tip;
-          totalCents += net;
-          tipCents += tip;
-          if (p.source_type === 'EXTERNAL' && p.external_details?.type === 'DELIVERY') deliveryCents += net;
-          if (p.source_type === 'CASH') pCash += net;
-          else if (p.source_type === 'CARD') {
-            const brand = p.card_details?.card?.card_brand || '';
-            if (brand === 'VISA') pVisa += net;
-            else if (brand === 'MASTERCARD') pMC += net;
-            else if (brand === 'INTERAC') pDebit += net;
-            else if (brand === 'AMERICAN_EXPRESS') pAmex += net;
-            else pOther += net;
-          } else pOther += net;
-          const hour = new Date(p.created_at).getHours();
-          if (!hourlyMap[hour]) hourlyMap[hour] = { sales: 0, transactions: 0 };
-          hourlyMap[hour].sales += net;
-          hourlyMap[hour].transactions++;
-        }
-        const posVentes = totalCents / 100;
-        const hourlySales = Object.entries(hourlyMap)
-          .map(([h, d]) => ({ hour: parseInt(h), sales: Math.round(d.sales) / 100, transactions: d.transactions }))
-          .sort((a, b) => a.hour - b.hour);
-        registers.push({
-          name: loc.name || `Caisse ${registers.length + 1}`,
-          grossSales: posVentes, discounts: 0, refunds: 0, netSales: posVentes,
-          taxableSales: posVentes, nonTaxableSales: 0,
-          posVentes, posTPS: Math.round(posVentes * 0.05 * 100) / 100, posTVQ: Math.round(posVentes * 0.09975 * 100) / 100,
-          payments: { visa: pVisa/100, mastercard: pMC/100, debit: pDebit/100, amex: pAmex/100, cash: pCash/100, other: pOther/100 },
-          tips: tipCents / 100,
-          deliveryOrders: { doordash: 0, ubereats: 0, skip: 0, other: deliveryCents / 100 },
-          transactionCount: payments.length,
-          hourlySales,
-          posLivraisons: deliveryCents / 100,
-        });
-      }
-      return { registers };
-    }
-    if (posType === 'clover') {
-      const { beginMs: start, endMs: end } = posDayBounds(dateStr);
-      const res = await netRequest({ method: 'GET', url: `${posBaseUrl('clover')}/v3/merchants/${cred.merchantId}/orders?filter=createdTime>=${start}&limit=200`, headers: { Authorization: `Bearer ${cred.accessToken}` } });
-      // The request asks for everything since the start of the day, so orders of
-      // later days are dropped here: importing a past day counted them too.
-      const orders = (res.body?.elements || []).filter(o => o.state === 'locked' && !(Number(o.createdTime) > end));
-      let totalCents = 0, tipCents = 0, discountCents = 0;
-      const hourlyMap = {};
-      for (const o of orders) {
-        const net = (o.total ?? 0) - (o.taxAmount ?? 0) - (o.tipAmount ?? 0);
-        totalCents += net;
-        tipCents += (o.tipAmount ?? 0);
-        discountCents += (o.discountAmount ?? 0);
-        const hour = new Date(o.createdTime).getHours();
-        if (!hourlyMap[hour]) hourlyMap[hour] = { sales: 0, transactions: 0 };
-        hourlyMap[hour].sales += net;
-        hourlyMap[hour].transactions++;
-      }
-      const posVentes = totalCents / 100;
-      const hourlySales = Object.entries(hourlyMap)
-        .map(([h, d]) => ({ hour: parseInt(h), sales: Math.round(d.sales) / 100, transactions: d.transactions }))
-        .sort((a, b) => a.hour - b.hour);
-      return { registers: [{
-        name: cred.merchantName || 'Clover',
-        grossSales: (totalCents + discountCents) / 100, discounts: discountCents / 100, refunds: 0, netSales: posVentes,
-        taxableSales: posVentes, nonTaxableSales: 0,
-        posVentes, posTPS: Math.round(posVentes * 0.05 * 100) / 100, posTVQ: Math.round(posVentes * 0.09975 * 100) / 100,
-        payments: { visa: 0, mastercard: 0, debit: 0, amex: 0, cash: 0, other: posVentes },
-        tips: tipCents / 100,
-        deliveryOrders: { doordash: 0, ubereats: 0, skip: 0, other: 0 },
-        transactionCount: orders.length,
-        hourlySales,
-        posLivraisons: 0,
-      }]};
-    }
-    if (posType === 'shopify') {
-      const shopDay = posDayBounds(dateStr);
-      const params = new URLSearchParams({ status: 'any', financial_status: 'paid', source_name: 'pos', created_at_min: shopDay.begin, created_at_max: shopDay.end, limit: '250' });
-      const res = await netRequest({ method: 'GET', url: `https://${shopifyShopDomain(cred.shopDomain) || 'invalid.myshopify.com.invalid'}/admin/api/2024-01/orders.json?${params}`, headers: { 'X-Shopify-Access-Token': cred.accessToken } });
-      const orders = res.body?.orders || [];
-      let totalNet = 0, tipCents = 0, discountCents = 0, nonTaxable = 0;
-      const hourlyMap = {};
-      for (const o of orders) {
-        const sub = parseFloat(o.subtotal_price ?? 0);
-        totalNet += sub;
-        tipCents += Math.round(parseFloat(o.total_tip_received ?? 0) * 100);
-        discountCents += Math.round(parseFloat(o.total_discounts ?? 0) * 100);
-        for (const item of (o.line_items || [])) {
-          if (!item.taxable) nonTaxable += parseFloat(item.price ?? 0) * (parseInt(item.quantity) || 1);
-        }
-        const hour = new Date(o.created_at).getHours();
-        if (!hourlyMap[hour]) hourlyMap[hour] = { sales: 0, transactions: 0 };
-        hourlyMap[hour].sales += sub;
-        hourlyMap[hour].transactions++;
-      }
-      const posVentes = Math.round(totalNet * 100) / 100;
-      const hourlySales = Object.entries(hourlyMap)
-        .map(([h, d]) => ({ hour: parseInt(h), sales: Math.round(d.sales * 100) / 100, transactions: d.transactions }))
-        .sort((a, b) => a.hour - b.hour);
-      return { registers: [{
-        name: cred.shopName || 'Shopify POS',
-        grossSales: posVentes + discountCents/100, discounts: discountCents/100, refunds: 0, netSales: posVentes,
-        taxableSales: posVentes - Math.round(nonTaxable * 100) / 100, nonTaxableSales: Math.round(nonTaxable * 100) / 100,
-        posVentes, posTPS: Math.round(posVentes * 0.05 * 100) / 100, posTVQ: Math.round(posVentes * 0.09975 * 100) / 100,
-        payments: { visa: 0, mastercard: 0, debit: 0, amex: 0, cash: 0, other: posVentes },
-        tips: tipCents / 100,
-        deliveryOrders: { doordash: 0, ubereats: 0, skip: 0, other: 0 },
-        transactionCount: orders.length,
-        hourlySales,
-        posLivraisons: 0,
-      }]};
-    }
-  } catch (err) { return { error: err.message }; }
-  return { error: 'Unknown POS type' };
+  let cred;
+  try { cred = JSON.parse(secretGet('pos-credentials')?.value || '{}')[posType]; } catch (_) { cred = null; }
+  if (!cred?.accessToken) return { error: 'pos_not_connected' };
+  const result = await fetchPosDay({
+    posType, cred, dateStr,
+    request: netRequest,
+    baseUrl: posBaseUrl(posType),
+    shop: posType === 'shopify' ? shopifyShopDomain(cred.shopDomain) : null,
+  });
+  // The status is logged, never the reply: it holds the store's sales.
+  if (result.error) console.warn('[pos:fetchDailySales]', posType, result.error, result.status ?? '');
+  return result;
 });
 
 // ── DELIVERY PAYOUT WATCHER ────────────────────────────────────────────────
@@ -2916,6 +2804,7 @@ ipcMain.handle('tax:period:compute',            (_e, start, end)                
 ipcMain.handle('tax:period:save',               (_e, data)                              => taxPeriodSave(data));
 ipcMain.handle('tax:period:markFiled',          (_e, id, confirmNum, paidAmt)           => taxPeriodMarkFiled(id, confirmNum, paidAmt));
 ipcMain.handle('tax:period:list',               ()                                      => taxPeriodList());
+ipcMain.handle('tax:registerSalesNear',         (_e, date)                              => registerSalesNear(date));
 ipcMain.handle('tax:suspense:list',             (_e, opts)                              => taxSuspenseList(opts));
 ipcMain.handle('tax:suspense:classifyCash',     (_e, txId, coaId, reason)               => taxSuspenseClassifyAsCashExpense(txId, coaId, reason));
 ipcMain.handle('tax:suspense:reverse',          (_e, txId)                              => taxSuspenseReverseCategorization(txId));

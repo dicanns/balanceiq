@@ -5,6 +5,7 @@
 // employee in cash from the drawer, so it is cash that left the drawer:
 //
 //   card sales    = terminal total - card tips
+//   POS total     = sales - discounts - refunds + taxes (posTotalCents below)
 //   cash sales    = POS total - deliveries - card sales
 //   expected cash = float + cash sales - card tips paid out
 //
@@ -13,6 +14,18 @@
 // tab say so when a shortage is really tips left out of the terminal total.
 
 const toCents = (v) => Math.round((Number(v) || 0) * 100);
+
+// What the POS says was collected on a register, tax included: sales before tax,
+// less the discounts given and the refunds paid back, plus the taxes. The sales
+// figure is the gross one; a discount or a refund is money that never reached
+// (or left) the drawer, so the drawer is checked against the net. Every drawer
+// check reads this, so the Daily tab, the close card, the flash report and the
+// variance agree. Deliveries are taken off by the caller where they apply.
+export function posTotalCents(cash) {
+  const c = cash || {};
+  return toCents(c.posVentes) - toCents(c.posDiscounts) - toCents(c.posRefunds) + toCents(c.posTPS) + toCents(c.posTVQ);
+}
+export const posTotalOf = (cash) => posTotalCents(cash) / 100;
 
 // A shortage within this many dollars of the card tips is flagged as probably
 // the tips; smaller tip totals are not flagged, they sit inside normal variance.
@@ -48,7 +61,7 @@ export function registerCashBreakdown(cash, effectiveFloat = 0) {
   }
   if (c.posVentes == null || c.interac == null) return out;
 
-  const posCents = toCents(c.posVentes) + toCents(c.posTPS) + toCents(c.posTVQ) - toCents(c.posLivraisons);
+  const posCents = posTotalCents(c) - toCents(c.posLivraisons);
   const termCents = toCents(c.interac);
   const cashSalesCents = posCents - (termCents - tipsCents);
   const expectedCents = toCents(effectiveFloat) + cashSalesCents - tipsCents;

@@ -106,6 +106,17 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
 - `src/utils/daySales.mjs` -- the one calculation of a day's sales (`salesForDay`).
   The Daily tab, the P&L, the year-end package, the network views, the flash
   report and the GST/QST return all read it; never sum register figures elsewhere.
+  A register's `posVentes` is sales before tax and BEFORE discounts and refunds;
+  what the POS collected is `posTotalCents` in `src/utils/registerCash.mjs`, the
+  one figure every drawer check reads.
+- `src/services/pos/` -- reading a day of sales from Square, Clover and Shopify
+  (`fetchDay.mjs`, one file per POS, `posTotals.mjs` for the register they all
+  build). main.js only hands over the token and the request function. Taxes are
+  the POS's own amounts, never worked out again from a rate; every page is read
+  or nothing is imported; no reply is logged.
+- `src/utils/taxPeriod.mjs` -- the rules of a GST/QST period shared by the
+  calculation and the Taxes screen. A period's months go through `periodBounds`
+  before any date filter. A filed period is frozen (migration 54 trigger).
 - `src/connector/` -- the AI connector: a local MCP server in the main process
   (127.0.0.1 only, off until enabled in Settings, access key on every call).
   `tools/*.mjs` are the actions an AI may take. A tool calls the existing data

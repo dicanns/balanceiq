@@ -218,6 +218,7 @@ const UI = {
     taxRefundHint:    "Un remboursement rend la TPS/TVQ réclamée sur l'achat. Entrez la taxe indiquée sur le remboursement; elle est retirée de votre réclamation.",
     taxSaleTitle:     'Taxes incluses dans ce dépôt (TPS/TVQ perçues)',
     taxSaleHint:      "Une vente sans facture (redevances d'un licencié, vente en ligne). Si le montant inclut la TPS/TVQ, entrez-les ou cliquez sur Calculer : elles vont à la TPS/TVQ à payer et paraissent dans votre déclaration. Laissez vide si la vente n'est pas taxable.",
+    taxSaleRegisterWarn: (from, to) => (from === to ? 'Votre fermeture de caisse du ' + from : 'Vos fermetures de caisse du ' + from + ' au ' + to) + " déclare" + (from === to ? '' : 'nt') + " déjà des ventes et leurs taxes. Si ce dépôt est cet argent (comptant de la caisse ou règlement des cartes), laissez la TPS/TVQ vide ici : l'entrer de nouveau la compterait deux fois dans votre déclaration.",
     taxAutoFillHint:  'Calculer suppose que la totalité du montant est taxable aux taux du Québec. Sinon, saisir les montants exacts de la facture.',
     taxAutoFill:      'Calculer',
     taxRestricted:    (pct, tps, tvq) => `Ce compte est limité à ${pct} % : ${tps} de TPS et ${tvq} de TVQ seront réclamés. Le reste fait partie de la dépense.`,
@@ -467,6 +468,7 @@ const UI = {
     taxRefundHint:    'A refund gives back the GST/QST claimed on the purchase. Enter the tax shown on the refund; it comes off your claim.',
     taxSaleTitle:     'Tax included in this deposit (GST/QST collected)',
     taxSaleHint:      'A sale with no invoice (a licensee\'s royalties, an online sale). If the amount includes GST/QST, enter it or click Calculate: it goes to GST/QST owing and shows on your return. Leave blank if the sale is not taxable.',
+    taxSaleRegisterWarn: (from, to) => (from === to ? 'Your daily close of ' + from : 'Your daily closes from ' + from + ' to ' + to) + (from === to ? ' already reports' : ' already report') + ' sales and their tax. If this deposit is that money (cash from the till or a card settlement), leave GST/QST empty here: entering it again would count it twice on your return.',
     taxAutoFillHint:  'Calculate assumes the entire amount is taxable at Quebec rates. Otherwise enter the exact amounts from the invoice.',
     taxAutoFill:      'Calculate',
     taxRestricted:    (pct, tps, tvq) => `This account is limited to ${pct}%: ${tps} GST and ${tvq} QST will be claimed. The rest is part of the expense.`,
@@ -611,6 +613,21 @@ export default function BanqueTab({ lang = 'fr', t: theme, companyName = '' }) {
   const [txDateTo, setTxDateTo]                   = useState('');
 
   const [categorizingTx, setCategorizingTx]       = useState(null);
+  // Daily-close sales in the days a deposit would come from (see registerSalesNear).
+  const [registerNear, setRegisterNear]           = useState(null);
+  useEffect(() => {
+    setRegisterNear(null);
+    const tx = categorizingTx;
+    if (!tx || !(Number(tx.amount) > 0) || !window.api?.tax?.registerSalesNear) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const r = await window.api.tax.registerSalesNear(String(tx.transaction_date || '').slice(0, 10));
+        if (live && r && r.days > 0) setRegisterNear(r);
+      } catch (_) { /* no warning is shown: the Taxes screen warns again at compute time */ }
+    })();
+    return () => { live = false; };
+  }, [categorizingTx]);
   const [payingTx, setPayingTx]                   = useState(null);
   const [chequeTx, setChequeTx]                   = useState(null);
   const [payableBills, setPayableBills]           = useState([]);
@@ -2008,6 +2025,11 @@ export default function BanqueTab({ lang = 'fr', t: theme, companyName = '' }) {
               >{T.taxAutoFill}</button>
             </div>
             <div style={{ fontSize: 10.5, color: C.muted, margin: '4px 0 2px' }}>{Number(categorizingTx.amount) > 0 ? (coaList.find(a => String(a.id) === String(categorizeCoaId))?.type === 'revenue' ? T.taxSaleHint : T.taxRefundHint) : T.taxCaptureHint}</div>
+            {registerNear && Number(categorizingTx.amount) > 0 && coaList.find(a => String(a.id) === String(categorizeCoaId))?.type === 'revenue' && (
+              <div style={{ fontSize: 11, color: '#f59e0b', padding: '6px 9px', borderRadius: 5, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.3)', margin: '4px 0 6px', lineHeight: 1.45 }}>
+                ⚠ {T.taxSaleRegisterWarn(fmtDate(registerNear.from), fmtDate(registerNear.to))}
+              </div>
+            )}
             <div style={{ fontSize: 10, color: C.muted, fontStyle: 'italic', margin: '0 0 8px' }}>{T.taxAutoFillHint}</div>
             {(() => {
               // A restricted account claims only part of the tax paid. Showing the

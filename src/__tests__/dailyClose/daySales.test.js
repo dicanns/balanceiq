@@ -26,7 +26,8 @@ describe('DAYSALES-001 POS figures', () => {
   it('net is POS sales less discounts and refunds, taxes are the POS own', () => {
     const r = salesForRegister({ posVentes: 1000, posTPS: 47.5, posTVQ: 94.76, posDiscounts: 30, posRefunds: 20, interac: 600, posLivraisons: 80 });
     expect(r).toMatchObject({ source: 'pos', gross: 100000, discounts: 3000, refunds: 2000, net: 95000, gst: 4750, qst: 9476, cards: 60000, deliveries: 8000 });
-    expect(r.total).toBe(100000 + 4750 + 9476);
+    // The total is what was collected: net sales plus the taxes.
+    expect(r.total).toBe(95000 + 4750 + 9476);
   });
 
   it('with no tax typed, the rates apply to the taxable part of net', () => {

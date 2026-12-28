@@ -1,3 +1,4 @@
+import { posTotalOf } from '../utils/registerCash.mjs';
 /**
  * flashReport.js - Daily Flash Report email builder
  * Generates a branded HTML email summary from daily data.
@@ -106,7 +107,7 @@ export function buildFlashReportHTML(data, lang = 'fr', isPro = false) {
       if (!c.posVentes && !c.interac && !c.finalCash) return;
       const mc = c.interac != null && c.finalCash != null;
       const manT = mc ? (c.interac || 0) + (c.finalCash || 0) + (c.deposits || 0) : null;
-      const posT = (c.posVentes || 0) + (c.posTPS || 0) + (c.posTVQ || 0);
+      const posT = posTotalOf(c);
       const expected = posT - (c.posLivraisons || 0);
       const ecart = mc && c.posVentes ? manT - expected : null;
       const bal = ecart != null && Math.abs(ecart) <= 1;

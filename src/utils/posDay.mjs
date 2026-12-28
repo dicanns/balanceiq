@@ -38,6 +38,28 @@ export function zoneOffsetFor(dateStr, timeStr, timeZone = POS_TIME_ZONE) {
 export function posDayBounds(dateStr, timeZone = POS_TIME_ZONE) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) throw new Error(`Invalid date: ${dateStr}`);
   const begin = `${dateStr}T00:00:00${zoneOffsetFor(dateStr, '00:00:00', timeZone)}`;
-  const end = `${dateStr}T23:59:59${zoneOffsetFor(dateStr, '23:59:59', timeZone)}`;
-  return { begin, end, beginMs: Date.parse(begin), endMs: Date.parse(end) };
+  const endOffset = zoneOffsetFor(dateStr, '23:59:59', timeZone);
+  const end = `${dateStr}T23:59:59${endOffset}`;
+  const endMs = Date.parse(end);
+  // The last instant of the day, for a range whose end is included: a sale rung
+  // in the last second of the day is not left out.
+  return { begin, end, beginMs: Date.parse(begin), endMs, endLast: `${dateStr}T23:59:59.999${endOffset}`, endLastMs: endMs + 999 };
 }
+
+// The hour (0-23) a sale happened, on the store's clock. The computer running
+// the import may sit in another time zone, so its own clock is not used.
+export function posHourOf(when, timeZone = POS_TIME_ZONE) {
+  const d = when instanceof Date ? when : new Date(when);
+  if (Number.isNaN(d.getTime())) return null;
+  const h = new Intl.DateTimeFormat('en-CA', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(d);
+  const n = parseInt(h, 10);
+  return Number.isFinite(n) ? n % 24 : null;
+}
+
+// The calendar day (YYYY-MM-DD) of a moment, on the store's clock.
+export function posDateOf(when, timeZone = POS_TIME_ZONE) {
+  const d = when instanceof Date ? when : new Date(when);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+

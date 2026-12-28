@@ -94,7 +94,7 @@ describe('CONN-111 sales tax for a period', () => {
 
   it('the calculation only writes its log when asked to', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../db/database.js'), 'utf8');
-    expect(src).toContain('function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {');
+    expect(src).toContain('function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) {');
     expect(src).toContain('if (log) db.transaction(() => {');
     // The screen still logs: its call passes no options.
     expect(fs.readFileSync(path.resolve(__dirname, '../../../main.js'), 'utf8')).toContain('=> taxPeriodCompute(start, end));');

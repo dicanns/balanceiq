@@ -20,6 +20,7 @@ const { CHEQUE_ISSUED, CHEQUE_RECEIVED, chequeNumberFromDescription, normalizeCh
 const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv } = require('./migrations.js');
 // One calculation of a day's sales, shared with every screen (and its tax rates).
 const { salesForDay, GST_RATE, QST_RATE } = require('../utils/daySales.mjs');
+const { periodBounds, periodsOverlap, savedFiguresFrom, changeSinceSaved, doubleCountRisk } = require('../utils/taxPeriod.mjs');
 
 let db;
 // The folder holding this company's database. The main process sets it before the
@@ -3764,8 +3765,10 @@ function _monthsInRange(periodStart, periodEnd) {
 const SALES_TAX_SOURCES_SQL = "('invoice','credit_note','cheque')";
 
 // log: false computes without writing the calculation log (a look, not a filing).
-function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {
+function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) {
   const db = _db || getDb();
+  // The screen sends months ("2026-09"); every date filter below needs days.
+  const { start: periodStart, end: periodEnd } = periodBounds(periodStartIn, periodEndIn);
   const months = _monthsInRange(periodStart, periodEnd);
 
   // Load daily data once
@@ -3896,11 +3899,12 @@ function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {
   };
   // Tax collected on deposits booked straight to a revenue account (sales with no
   // invoice). The line's tax columns hold the tax inside the deposit.
-  let tpsCollectedFromBank = 0, tvqCollectedFromBank = 0, salesFromBank = 0;
+  let tpsCollectedFromBank = 0, tvqCollectedFromBank = 0, salesFromBank = 0, bankSaleCount = 0;
   try {
     const row = db.prepare(
       `SELECT COALESCE(SUM(bt.tps_paid), 0) AS tps, COALESCE(SUM(bt.tvq_paid), 0) AS tvq,
-              COALESCE(SUM(bt.amount - COALESCE(bt.tps_paid,0) - COALESCE(bt.tvq_paid,0)), 0) AS net
+              COALESCE(SUM(bt.amount - COALESCE(bt.tps_paid,0) - COALESCE(bt.tvq_paid,0)), 0) AS net,
+              COUNT(*) AS n
        FROM bank_transactions bt JOIN chart_of_accounts ca ON ca.id = bt.coa_account_id
        WHERE bt.transaction_date >= ? AND bt.transaction_date <= ? AND bt.amount > 0
          AND COALESCE(bt.is_transfer, 0) = 0 AND (bt.matched_entity_type IS NULL OR bt.matched_entity_type = '')
@@ -3910,6 +3914,7 @@ function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {
     tpsCollectedFromBank = row?.tps || 0;
     tvqCollectedFromBank = row?.tvq || 0;
     salesFromBank = row?.net || 0;
+    bankSaleCount = row?.n || 0;
   } catch (_) { /* pre-v35 schema */ }
   const tpsCollectedFromInvoices = _salesSourced('2100');
   const tvqCollectedFromInvoices = _salesSourced('2110');
@@ -4002,12 +4007,16 @@ function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {
   })();
 
   return {
+    periodStart, periodEnd,
     tpsCollected, tvqCollected, tpsCti, tvqRti,
     netTpsOwed, netTvqOwed, supplies,
     // Each half of the filing figure stays visible so it can be traced back.
     tpsCollectedFromRegister, tvqCollectedFromRegister,
     tpsCollectedFromInvoices, tvqCollectedFromInvoices,
-    tpsCollectedFromBank, tvqCollectedFromBank, salesFromBank,
+    tpsCollectedFromBank, tvqCollectedFromBank, salesFromBank, bankSaleCount,
+    // The daily close and bank deposits coded as sales both report tax in this
+    // period: if the deposits are those same sales, the tax is counted twice.
+    doubleCountRisk: doubleCountRisk({ tpsCollectedFromRegister, tvqCollectedFromRegister, tpsCollectedFromBank, tvqCollectedFromBank }),
     plRevenue, invoicedRevenue,
     // Broken out so the filing figure is auditable back to its two sources.
     tpsCtiFromBills, tvqRtiFromBills, tpsCtiFromBank, tvqCtiFromBank, bankTxCount,
@@ -4022,20 +4031,51 @@ function taxPeriodCompute(periodStart, periodEnd, _db, { log = true } = {}) {
   };
 }
 
-function taxPeriodSave(data) {
-  const db = getDb();
+// A refusal is returned, never thrown: the screen shows it in the operator's language.
+const _taxRefusal = (code, extra = {}) => ({ ok: false, code, ...extra });
+
+function _filedPeriodOverlapping(db, periodStart, periodEnd, exceptId = null) {
+  const filed = db.prepare(`SELECT id, period_start, period_end FROM tax_periods WHERE status='filed'`).all();
+  return filed.find(p => p.id !== exceptId && periodsOverlap(p.period_start, p.period_end, periodStart, periodEnd)) || null;
+}
+
+function taxPeriodSave(data, _db) {
+  const db = _db || getDb();
   const {
     id, periodType = 'quarterly', periodStart, periodEnd,
     tpsCollected = 0, tvqCollected = 0, tpsCti = 0, tvqRti = 0,
     netTpsOwed = 0, netTvqOwed = 0, notes = null, supplies = 0,
-  } = data;
+  } = data || {};
 
-  if (id) {
+  const update = (rowId) => {
     db.prepare(
       `UPDATE tax_periods SET tps_collected=?, tvq_collected=?, tps_cti=?, tvq_rti=?,
        net_tps_owed=?, net_tvq_owed=?, notes=?, supplies=? WHERE id=?`
-    ).run(tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies, id);
-    return db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id);
+    ).run(tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies, rowId);
+    return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(rowId) };
+  };
+
+  if (id) {
+    const row = db.prepare(`SELECT id, status, period_start, period_end FROM tax_periods WHERE id=?`).get(id);
+    if (!row) return _taxRefusal('not_found');
+    // A filed period keeps the figures it was filed with.
+    if (row.status === 'filed') return _taxRefusal('period_filed', { periodStart: row.period_start, periodEnd: row.period_end });
+    return update(id);
+  }
+
+  try { periodBounds(periodStart, periodEnd); } catch (_) { return _taxRefusal('bad_period'); }
+
+  // Months already reported on a filed return are not saved a second time.
+  const filed = _filedPeriodOverlapping(db, periodStart, periodEnd);
+  if (filed) return _taxRefusal('overlaps_filed', { periodStart: filed.period_start, periodEnd: filed.period_end });
+
+  // Computing the same open period again replaces its figures: one period, one row.
+  const open = db.prepare(
+    `SELECT id FROM tax_periods WHERE status <> 'filed' AND period_start=? AND period_end=? ORDER BY id DESC LIMIT 1`
+  ).get(periodStart, periodEnd);
+  if (open) {
+    db.prepare(`UPDATE tax_periods SET period_type=? WHERE id=?`).run(periodType, open.id);
+    return update(open.id);
   }
 
   const { lastInsertRowid } = db.prepare(
@@ -4044,24 +4084,86 @@ function taxPeriodSave(data) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
   ).run(periodType, periodStart, periodEnd, tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies);
 
-  return db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(lastInsertRowid);
+  return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(lastInsertRowid) };
 }
 
-function taxPeriodMarkFiled(id, confirmationNumber, paidAmount) {
-  const db = getDb();
+// Filing freezes the period: the row keeps its figures (a trigger refuses a
+// change to them) and a snapshot records both what was filed and what the
+// books said that day, so a later difference can be explained.
+function taxPeriodMarkFiled(id, confirmationNumber, paidAmount, _db) {
+  const db = _db || getDb();
+  const row = db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id);
+  if (!row) return _taxRefusal('not_found');
+  if (row.status === 'filed') return _taxRefusal('already_filed', { periodStart: row.period_start, periodEnd: row.period_end });
+  const other = _filedPeriodOverlapping(db, row.period_start, row.period_end, row.id);
+  if (other) return _taxRefusal('overlaps_filed', { periodStart: other.period_start, periodEnd: other.period_end });
+
   const now = new Date().toISOString();
-  db.prepare(
-    `UPDATE tax_periods SET status='filed', filed_at=?, confirmation_number=?, paid_at=? WHERE id=?`
-  ).run(now, confirmationNumber || null, paidAmount != null ? now : null, id);
-  db.prepare(
-    `INSERT INTO audit_log (device_id, module, action, record_type, record_id, reason)
-     VALUES (?, 'tax', 'period_filed', 'tax_period', ?, ?)`
-  ).run(getDeviceId(), String(id), confirmationNumber || null);
-  return db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id);
+  let booksAtFiling = null;
+  try { booksAtFiling = savedFiguresFrom(taxPeriodCompute(row.period_start, row.period_end, db, { log: false })); } catch (_) { /* a period saved in a form no longer computed */ }
+  const snapshot = JSON.stringify({
+    filedAt: now,
+    filed: {
+      tpsCollected: row.tps_collected, tvqCollected: row.tvq_collected,
+      tpsCti: row.tps_cti, tvqRti: row.tvq_rti,
+      netTpsOwed: row.net_tps_owed, netTvqOwed: row.net_tvq_owed, supplies: row.supplies,
+    },
+    booksAtFiling,
+  });
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE tax_periods SET status='filed', filed_at=?, confirmation_number=?, paid_at=?, snapshot_json=? WHERE id=?`
+    ).run(now, confirmationNumber || null, paidAmount != null ? now : null, snapshot, id);
+    db.prepare(
+      `INSERT INTO audit_log (device_id, module, action, record_type, record_id, reason)
+       VALUES (?, 'tax', 'period_filed', 'tax_period', ?, ?)`
+    ).run(_getDeviceUuid(db), String(id), confirmationNumber || null);
+  })();
+  return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id) };
 }
 
-function taxPeriodList() {
-  return getDb().prepare(`SELECT * FROM tax_periods ORDER BY period_end DESC`).all();
+// Each period comes with how far today's books are from the figures it holds
+// (`changed`, null when nothing moved): an open period then needs computing
+// again before it is filed, and a filed one has a difference to report.
+function taxPeriodList(_db) {
+  const db = _db || getDb();
+  const rows = db.prepare(`SELECT * FROM tax_periods ORDER BY period_end DESC`).all();
+  return rows.map(row => {
+    let changed = null;
+    try { changed = changeSinceSaved(row, taxPeriodCompute(row.period_start, row.period_end, db, { log: false })); } catch (_) { /* not computable: say nothing */ }
+    return { ...row, changed };
+  });
+}
+
+// How many days back from a bank deposit its sales may have been rung in: cash
+// is deposited a few days later, a card settlement a day or two later.
+const DEPOSIT_LOOKBACK_DAYS = 7;
+
+// Whether the daily close already reports sales (and their tax) in the days a
+// bank deposit would come from. The bank screen asks before a deposit is coded
+// as a sale with tax, which would put the same tax on the return a second time.
+function registerSalesNear(dateStr, _db) {
+  const db = _db || getDb();
+  const out = { days: 0, from: null, to: null, gst: 0, qst: 0 };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return out;
+  let liveData = {};
+  try {
+    const r = db.prepare(`SELECT value FROM kv_store WHERE key='dicann-v7'`).get();
+    if (r?.value) liveData = JSON.parse(r.value);
+  } catch (_) { return out; }
+  const end = new Date(`${dateStr}T12:00:00Z`);
+  let gst = 0, qst = 0;
+  for (let back = DEPOSIT_LOOKBACK_DAYS; back >= 0; back--) {
+    const key = new Date(end.getTime() - back * 86400000).toISOString().slice(0, 10);
+    const s = salesForDay(liveData[key]);
+    if (!s.source || (s.gst === 0 && s.qst === 0)) continue;
+    out.days++;
+    if (!out.from) out.from = key;
+    out.to = key;
+    gst += s.gst; qst += s.qst;
+  }
+  out.gst = gst / 100; out.qst = qst / 100;
+  return out;
 }
 
 function taxSuspenseList(opts = {}) {
@@ -7425,7 +7527,7 @@ module.exports = {
   bankLinesForBillAmount,
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
-  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList,
+  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
   invoiceBadDebtWriteOff, invoiceBadDebtRecover,
   chequeList, chequeRecord, chequeVoid, chequeLink, chequeRemoveInvoicePayment, bankMonthlySummary, chequeCandidatesForTx, chequeAutoMatch, chequeOutstandingSummary,
   taxSuspenseList, taxSuspenseClassifyAsCashExpense, taxSuspenseReverseCategorization,

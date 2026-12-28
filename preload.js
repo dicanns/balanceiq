@@ -378,6 +378,7 @@ contextBridge.exposeInMainWorld('api', {
       markFiled:  (id, confirmNum, paidAmt)   => ipcRenderer.invoke('tax:period:markFiled', id, confirmNum, paidAmt),
       list:       ()                          => ipcRenderer.invoke('tax:period:list'),
     },
+    registerSalesNear: (date)                 => ipcRenderer.invoke('tax:registerSalesNear', date),
     suspense: {
       list:         (opts)                    => ipcRenderer.invoke('tax:suspense:list', opts),
       classifyCash: (txId, coaId, reason)     => ipcRenderer.invoke('tax:suspense:classifyCash', txId, coaId, reason),

@@ -45,7 +45,7 @@ import { normalizeBusinessTypes, businessTypesChosen, visibleDestinations, landi
 import { buildFlashReportHTML } from "./services/flashReport.js";
 import { downloadWorkbook } from "./utils/spreadsheet.js";
 import { walkCashDays } from "./utils/cashCarry.mjs";
-import { registerCashBreakdown, cardTipsOf } from "./utils/registerCash.mjs";
+import { registerCashBreakdown, cardTipsOf, posTotalOf } from "./utils/registerCash.mjs";
 import { salesForDayDollars, registersOfDay, monthsChangedByCorrection } from "./utils/daySales.mjs";
 import { csvCell, csvRow } from "./utils/csvCell.mjs";
 import { parseCsvLines, looksLikeHeader, normalizeStatementDate, detectNumericDateOrder, parseStatementAmount } from "./utils/importParse.mjs";
@@ -413,7 +413,7 @@ function CashBlock({cash,index,onChange,onRemove,canRemove,collapsed,onToggle,ro
  const t=useT();
  // POS total = Sales + GST + QST (deliveries are SUBSET of sales, already included)
  const posOk=cash.posVentes!=null;
- const posT=(cash.posVentes||0)+(cash.posTPS||0)+(cash.posTVQ||0);
+ const posT=posTotalOf(cash);
  // Expected in register = Total POS − deliveries + opening float (cashier counts the whole drawer)
  // openingFloatCents from carry-forward takes precedence over manually entered cash.float
  const posLiv=cash.posLivraisons||0;
@@ -849,7 +849,7 @@ function FlashReportPopup({data,lang,t,onClose}){
   const cashSummary=(cashes||[]).map((c,i)=>{
     const mc=c.interac!=null&&c.finalCash!=null;
     const manT=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):null;
-    const posT=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);
+    const posT=posTotalOf(c);
     const expected=posT-(c.posLivraisons||0);
     const ecart=mc&&c.posVentes!=null&&Number.isFinite(c.posVentes)?manT-expected:null;
     const bal=ecart!=null&&Math.abs(ecart)<=1;
@@ -5122,7 +5122,7 @@ function IntelligenceTab({liveData,computeDay,demoData,selectedDate,velocityProf
  const name=c.nom||c.cashierId;
  if(!name||c.posVentes==null||c.interac==null||c.finalCash==null)return;
  const manT=(c.interac||0)+(c.finalCash||0)+(c.deposits||0);
- const posT=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);
+ const posT=posTotalOf(c);
  const expectedInReg=posT-(c.posLivraisons||0)+(c.float??0);
  const ecart=Math.round((manT-expectedInReg)*100)/100;
  if(!vars[name])vars[name]={name,ecarts:[],cumul:0};
@@ -5286,7 +5286,7 @@ function IntelligenceTab({liveData,computeDay,demoData,selectedDate,velocityProf
  if(hol)causes.push({icon:'🎉',text:typeof T.intelCauseHoliday==='function'?T.intelCauseHoliday(hol):hol});
  const notes=(entry.notes||'').trim();
  if(notes.length>3)causes.push({icon:'📝',text:notes.slice(0,80)+(notes.length>80?'…':'')});
- const totalVariance=(entry.cashes||[]).reduce((sum,c)=>{const manT=(c.interac||0)+(c.finalCash||0)+(c.deposits||0);const posT=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);return sum+(manT-posT);},0);
+ const totalVariance=(entry.cashes||[]).reduce((sum,c)=>{const manT=(c.interac||0)+(c.finalCash||0)+(c.deposits||0);const posT=posTotalOf(c);return sum+(manT-posT);},0);
  if(Math.abs(totalVariance)>20)causes.push({icon:'💰',text:typeof T.intelCauseVariance==='function'?T.intelCauseVariance(Math.abs(totalVariance).toFixed(0)):''});
  return causes;
  };
@@ -5877,11 +5877,9 @@ function MesSuccursalesTab({myLinkedLocations,activeMUOLocationId,setActiveMUOLo
  if(typeof entries==='object'){
  for(const[date,day]of Object.entries(entries)){
  if(typeof day!=='object'||!day)continue;
- const caisses=day.caisses||[];
- const vn=caisses.reduce((s,c)=>{
- if(c.interac!=null&&c.finalCash!=null)return s+(c.interac||0)+(c.finalCash||0)+(c.deposits||0);
- return s;
- },0);
+ // Sales before tax, from the one calculation (daySales.mjs). This read a
+ // list named "caisses" that no day has, so the figure was always zero.
+ const vn=salesForDayDollars(day).net;
  if(date===today)todaySales=(todaySales||0)+vn;
  if(date>=weekAgo)weekSales+=vn;
  if(date>=monthStart)monthSales+=vn;
@@ -6013,7 +6011,7 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  const allBal=cashes.length>0&&cashes.every(c=>{
  if(c.interac==null||c.finalCash==null||c.posVentes==null)return false;
  const man=(c.interac||0)+(c.finalCash||0);
- const pos=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);
+ const pos=posTotalOf(c);
  const expected=pos-(c.posLivraisons||0);
  return Math.abs(man-expected)<=1;
  });
@@ -6135,9 +6133,10 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  for(const loc of activeLocs){
  const r=await window.api.storage.get(`dicann-v7-loc-${loc.id}`);
  const data=r?.value?JSON.parse(r.value):{};
- const sales=Object.entries(data).filter(([k])=>k.startsWith(genPeriod)).reduce((sum,[,v])=>{
- const cashes=v.cashes||[];return sum+cashes.reduce((s,c)=>{if(c.float!=null&&c.deposits!=null&&c.finalCash!=null)return s+(c.interac||0)+(c.livraisons||0)+(c.deposits||0)+(c.finalCash||0)-(c.float||0);return s;},0);
- },0);
+ // The royalty base is sales before tax, less discounts and refunds, from the
+ // one calculation (daySales.mjs). This summed the counted money, tax included,
+ // and only for registers with a float, a deposit and a cash count all typed.
+ const sales=Math.round(Object.entries(data).filter(([k])=>/^\d{4}-\d{2}-\d{2}$/.test(k)&&k.startsWith(genPeriod)).reduce((sum,[,v])=>sum+salesForDayDollars(v).net,0)*100)/100;
  const royCalc=calcRoyaltyFull(sales,loc,royaltyConfig);
  const client=_facClients.find(c=>c.id===loc.clientId);
  preview.push({loc,sales,rate:royCalc.rate,adRate:royCalc.adRate,royalty:royCalc.royalty,ad:royCalc.ad,total:royCalc.total,client,checked:true});
@@ -8115,7 +8114,7 @@ function AppInner(){
       // Manual = terminal + cash remaining in till + deposits removed to safe
       const manT_=mc_?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;
       // POS total = Sales + GST + QST (deliveries are subset of sales, not added)
-      const posT_=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);
+      const posT_=posTotalOf(c);
       const expectedInReg_=posT_-(c.posLivraisons||0)+(c.float??0);
       if(c.posVentes!=null||c.interac!=null||c.finalCash!=null||(c.paid_ins_cents??0)!==0||(c.paid_outs_cents??0)!==0||(c.cash_tips_paid_cents??0)!==0||(c.till_transfers_in_cents??0)!==0||(c.till_transfers_out_cents??0)!==0)anyD=true;
       if(!mc_||!c.posVentes||Math.abs(manT_-expectedInReg_)>1)allB=false;
@@ -8465,7 +8464,7 @@ function AppInner(){
     h+=`<h1>BalanceIQ - Rapport journalier</h1><p class="sub" style="text-transform:capitalize">${escapeHtml(dateStr)}${holiday?` · ${escapeHtml(holiday)}`:""}</p>`;
     h+=`<h3>Ventes</h3><table><tr><th>Vente nette</th><th>TPS</th><th>TVQ</th><th>Total brut</th></tr><tr><td>${fmt(today.venteNet)}</td><td>${fmt(today.tps)}</td><td>${fmt(today.tvq)}</td><td>${fmt(today.total)}</td></tr></table>`;
     h+=`<h3>Caisses</h3><table><tr><th>Caisse</th><th>Total compté</th><th>Total POS</th><th>Statut</th></tr>`;
-    cashes.forEach((c,i)=>{const rN=roster.find(r=>r.id===c.cashierId)?.name||`Caisse ${i+1}`;const mc=c.interac!=null&&c.finalCash!=null;const manT=mc?(c.interac||0)+(c.finalCash||0):null;const posT=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);const expectedInReg=posT-(c.posLivraisons||0)+(c.float??0);const bal=mc&&c.posVentes!=null&&Math.abs(manT-expectedInReg)<=1;h+=`<tr><td>${escapeHtml(rN)}</td><td>${manT!=null?fmt(manT):"-"}</td><td>${c.posVentes!=null?fmt(expectedInReg):"-"}</td><td class="${bal?"g":"r"}">${bal?"Balancé":mc&&c.posVentes!=null?`Écart: ${fmt(manT-expectedInReg)}`:"Incomplet"}</td></tr>`});
+    cashes.forEach((c,i)=>{const rN=roster.find(r=>r.id===c.cashierId)?.name||`Caisse ${i+1}`;const mc=c.interac!=null&&c.finalCash!=null;const manT=mc?(c.interac||0)+(c.finalCash||0):null;const posT=posTotalOf(c);const expectedInReg=posT-(c.posLivraisons||0)+(c.float??0);const bal=mc&&c.posVentes!=null&&Math.abs(manT-expectedInReg)<=1;h+=`<tr><td>${escapeHtml(rN)}</td><td>${manT!=null?fmt(manT):"-"}</td><td>${c.posVentes!=null?fmt(expectedInReg):"-"}</td><td class="${bal?"g":"r"}">${bal?"Balancé":mc&&c.posVentes!=null?`Écart: ${fmt(manT-expectedInReg)}`:"Incomplet"}</td></tr>`});
     h+=`</table>`;
     const hasPmtBreakdown=cashes.some(c=>c.pmtVisa||c.pmtMastercard||c.pmtDebit||c.pmtAmex||c.pmtOther||c.pmtTips);
     if(hasPmtBreakdown){h+=`<h3>Détail par type de paiement</h3><table><tr><th>Caisse</th><th>Terminal</th><th>Visa</th><th>Mastercard</th><th>Débit</th><th>Amex</th><th>Autre</th><th>Pourboires par carte remis en argent</th></tr>`;const f2=v=>v!=null&&v>0?fmt(v):"-";cashes.forEach((c,i)=>{if(!c.pmtVisa&&!c.pmtMastercard&&!c.pmtDebit&&!c.pmtAmex&&!c.pmtOther&&!c.pmtTips)return;const rN=roster.find(r=>r.id===c.cashierId)?.name||`Caisse ${i+1}`;h+=`<tr><td>${escapeHtml(rN)}</td><td>${f2(c.interac)}</td><td>${f2(c.pmtVisa)}</td><td>${f2(c.pmtMastercard)}</td><td>${f2(c.pmtDebit)}</td><td>${f2(c.pmtAmex)}</td><td>${f2(c.pmtOther)}</td><td>${f2(c.pmtTips)}</td></tr>`;});h+=`</table>`;}
@@ -8932,25 +8931,32 @@ function AppInner(){
                     setPosImporting(true);setPosImportMsg(null);
                     try{
                       const result=await window.api.pos.fetchDailySales(posType,selectedDate);
-                      if(result?.error){setPosImportMsg({err:result.error||T.posImportError});setPosImporting(false);return;}
-                      const sales=(result.registers||[]).filter(s=>s.posVentes>0);
+                      if(result?.error){setPosImportMsg({err:T.posImportErrors?.[result.error]||T.posImportError});setPosImporting(false);return;}
+                      // A day with a refund and no sale is still a day to import.
+                      const sales=(result.registers||[]).filter(s=>(s.raw?.sales||0)>0||(s.raw?.refunds||0)>0);
                       if(sales.length===0){setPosImportMsg({err:T.posNoSales});setPosImporting(false);return;}
-                      if(window.confirm(T.posOverwriteWarn)){
+                      // By shift, the figures go to the shift on screen: the import is the whole day's sales.
+                      const byShift=_shiftMode&&currentShiftKey;
+                      if(window.confirm(byShift?`${T.posOverwriteWarn}\n\n${T.posShiftWholeDay}`:T.posOverwriteWarn)){
                         const newCashes=[...cashes];
+                        let applied=0,nSales=0,nRefunds=0;
                         sales.forEach((s,idx)=>{
                           if(idx<newCashes.length){
+                            // posVentes is the sales before discounts and refunds; both are kept beside it
+                            // (see src/services/pos/posTotals.mjs). The source is kept so a figure can be traced.
                             const upd={...newCashes[idx],posVentes:s.posVentes,posTPS:s.posTPS,posTVQ:s.posTVQ,posLivraisons:s.posLivraisons||0,
                               posGrossSales:s.grossSales,posDiscounts:s.discounts,posRefunds:s.refunds,posNonTaxable:s.nonTaxableSales,
-                              posTips:s.tips,posTransactionCount:s.transactionCount,posPayments:s.payments,posHourlySales:s.hourlySales};
-                            newCashes[idx]=upd;
+                              posTips:s.tips,posTransactionCount:s.transactionCount,posPayments:s.payments,posHourlySales:s.hourlySales,
+                              posImportedFrom:s.importedFrom,posImportedAt:s.importedAt,posImportRaw:s.raw};
+                            newCashes[idx]=upd;applied++;nSales+=s.raw?.sales||0;nRefunds+=s.raw?.refunds||0;
                           }
                         });
-                        newCashes.forEach((c,i)=>updCash(selectedDate,i,c));
-                        setPosImportMsg({ok:T.posImported(sales.length,posCred.merchantName||posType)});trackEvent('feature_used:pos_import',{posType});
+                        newCashes.forEach((c,i)=>byShift?updShiftCash(selectedDate,currentShiftKey,i,c):updCash(selectedDate,i,c));
+                        setPosImportMsg({ok:T.posImportedDetail(posCred.merchantName||posType,selectedDate,nSales,nRefunds)});trackEvent('feature_used:pos_import',{posType});
  }
  }catch(e){setPosImportMsg({err:T.posImportError});}
  setPosImporting(false);
- setTimeout(()=>setPosImportMsg(null),4000);
+ setTimeout(()=>setPosImportMsg(null),9000);
  }} disabled={posImporting} style={{fontSize:10.5,padding:"3px 10px",borderRadius:5,border:"1px solid rgba(56,189,248,0.3)",background:"rgba(56,189,248,0.06)",color:"#38bdf8",cursor:posImporting?"default":"pointer",fontWeight:600,whiteSpace:"nowrap",opacity:posImporting?0.65:1}}>{posImporting?T.posImporting:T.posImport(posCred.merchantName||posType)}</button>)})()}
  {posImportMsg&&(posImportMsg.ok?<span style={{fontSize:10,color:"#22c55e",fontWeight:600}}>{posImportMsg.ok}</span>:<span style={{fontSize:10,color:"#ef4444",fontWeight:600}}>{posImportMsg.err}</span>)}{!_sessionLocked&&<button onClick={()=>(_shiftMode&&currentShiftKey?addShiftCash(selectedDate,currentShiftKey):addCash(selectedDate))} style={{fontSize:10.5,padding:"3px 10px",borderRadius:5,border:"1px solid rgba(249,115,22,0.18)",background:"rgba(249,115,22,0.06)",color:"#f97316",cursor:"pointer",fontWeight:600}}>{T.dailyNewCaisse}</button>}</div></div>{activeCloseSession&&<CloseSummaryPanel session={activeCloseSession} policy={closePolicy} exceptionCount={0} hasEvidence={!!closePacket} T={T} lang={lang}/>}{closePolicy?.shift_mode_enabled?<ShiftHandoff currentShiftKey={currentShiftKey} onShiftChange={k=>{setCurrentShiftKey(k);setShiftFloatOverride(null);}} sessionsForDay={sessionsForDay} carryForwardCents={(()=>{const prev=precedingShiftKey(currentShiftKey);return sessionsForDay.find(s=>s.shift_key===prev)?.carry_forward_float_cents??null;})() } openingFloatOverride={shiftFloatOverride} onOverrideFloat={setShiftFloatOverride} isFinalShift={shiftIsFinal} onToggleFinalShift={setShiftIsFinal} daySummary={currentShiftKey==='final'?{totalVarianceCents:0,sessions:sessionsForDay}:null} advancedMode={!!closePolicy?.tender_mode_enabled} registerCountPerShift={Object.fromEntries(Object.entries(liveData[selectedDate]?.shiftCashes||{}).map(([k,arr])=>[k,arr.length]))} dayVarianceCents={_dayVarianceCents} T={T} t={t} lang={lang}/>:null}<div style={{display:"flex",flexDirection:"column",gap:8}}>{_shiftMode&&currentShiftKey&&cashes.length===0&&(<div style={{padding:"14px 12px",borderRadius:8,border:"1px dashed rgba(249,115,22,0.25)",background:"rgba(249,115,22,0.03)",textAlign:"center",fontSize:12,color:"#6b7280"}}>{lang==='en'?'No registers for this shift. Click "Add register" to start.':'Aucune caisse pour ce quart. Cliquez sur "Ajouter une caisse" pour commencer.'}</div>)}{cashes.map((c,i)=>{const _ck=_shiftMode&&currentShiftKey?`${selectedDate}-${currentShiftKey}-${i}`:`${selectedDate}-${i}`;return(<RegisterCloseCard key={_ck} CashBlockComponent={CashBlock} blindMode={closePolicy?.blind_close_mode||'off'} closureId={null} varianceThresholdCents={closePolicy?.variance_per_register_cents??100} varianceRule={closePolicy?.variance_register_rule??'require_reason'} denominationMode={closePolicy?.denomination_mode??'total_only'} closureDate={selectedDate} registerIndex={i} T={T} t={t} cash={c} index={i} onChange={c=>(_shiftMode&&currentShiftKey?updShiftCash(selectedDate,currentShiftKey,i,c):updCash(selectedDate,i,c))} onRemove={()=>(_shiftMode&&currentShiftKey?rmShiftCash(selectedDate,currentShiftKey,i):rmCash(selectedDate,i))} canRemove={!_sessionLocked&&(_shiftMode?true:cashes.length>1)} collapsed={!!collapseMap[_ck]} onToggle={()=>togC(i,_shiftMode&&currentShiftKey?currentShiftKey:null)} roster={roster} safeDrops={safeDrops} onSaveDrops={handleSafeDropSave} onDeleteDrop={handleSafeDropDelete} date={selectedDate} advancedMode={closePolicy?.tender_mode_enabled} openingFloatCents={shiftFloatOverride??((()=>{const prev=precedingShiftKey(currentShiftKey);return sessionsForDay.find(s=>s.shift_key===prev)?.carry_forward_float_cents??0;})())} posAdvancedConfig={posAdvancedConfig} onScan={()=>setPosScanOpen({caisseIndex:i})}/>);})}</div></div>{today.anyData&&(<div onClick={today.allBal?undefined:()=>{const newMap={};cashes.forEach((_,i)=>{const k=_shiftMode&&currentShiftKey?`${selectedDate}-${currentShiftKey}-${i}`:`${selectedDate}-${i}`;newMap[k]=false;});setCollapseMap(p=>({...p,...newMap}));}} style={{padding:"6px 10px",borderRadius:6,textAlign:"center",background:today.allBal?t.balStatusBg:t.warnStatusBg,border:`1px solid ${today.allBal?t.reconBalBorder:t.reconErrBorder}`,cursor:today.allBal?"default":"pointer"}}>{today.allBal?<span style={{fontSize:12,color:"#16a34a",fontWeight:600}}>{T.allRegistersBalanced}</span>:<span style={{fontSize:12,color:t.warnText,fontWeight:600}}>{T.verifyCaisses} ↑</span>}</div>)}
 
@@ -9071,6 +9077,7 @@ function AppInner(){
                     if(!c.posTransactionCount&&!c.posPayments&&!c.posTips)return null;
                     return(<div key={i} style={{marginBottom:i<cashes.length-1?10:0}}>{cashes.length>1&&<div style={{fontSize:10,fontWeight:700,color:t.textMuted,marginBottom:5}}>{c.cashier||(T.cashRegisterLabel?`${T.cashRegisterLabel} ${i+1}`:`Caisse ${i+1}`)}</div>}
 
+                        {c.posImportedFrom&&c.posImportedAt&&(<div style={{fontSize:10,color:t.textMuted,marginBottom:5}}>{T.posImportedDetail(POS_CONFIG[c.posImportedFrom]?.name||c.posImportedFrom,new Date(c.posImportedAt).toLocaleDateString(lang==='en'?'en-CA':'fr-CA'),c.posImportRaw?.sales||0,c.posImportRaw?.refunds||0)}</div>)}
                         {adv.discounts&&(c.posGrossSales||c.posDiscounts)&&(<div style={{display:"flex",gap:10,fontSize:11,color:t.textSub,marginBottom:5,flexWrap:"wrap"}}><span>{T.posAdvGross}:<b style={{color:t.text}}>{f(c.posGrossSales)}</b></span>{c.posDiscounts>0&&<span style={{color:"#f97316"}}>{T.posAdvDisc}:<b>-{f(c.posDiscounts)}</b></span>}
                             {c.posRefunds>0&&<span style={{color:"#ef4444"}}>{T.posAdvRefunds}:<b>-{f(c.posRefunds)}</b></span>}</div>)}
 

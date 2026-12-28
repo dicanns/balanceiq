@@ -16,6 +16,7 @@ import DenominationCounter, { buildDenominationRows } from './DenominationCounte
 import SafeDropPanel from './SafeDropPanel.jsx';
 export { computeRegisterVariance, computeAdvancedRegisterVariance } from '../services/registerVariance.js';
 import { computeRegisterVariance, computeAdvancedRegisterVariance } from '../services/registerVariance.js';
+import { posTotalOf } from '../utils/registerCash.mjs';
 
 export const VARIANCE_REASON_CODES = [
   { code: 'counting_error',        fr: 'Erreur de comptage',          en: 'Counting error' },
@@ -542,7 +543,7 @@ function AdvancedFieldsPanel({ cash, onChange, showAdvanced, setShowAdvanced, va
               {openingFloatCents !== 0 && (
                 <ExplainerRow label={fr ? 'Flottant d\'ouverture' : 'Opening float'} cents={openingFloatCents} />
               )}
-              <ExplainerRow label={T?.tenderExpectedBase ?? (fr ? 'Ventes comptant attendues' : 'Expected cash sales')} cents={Math.round(((cash?.posVentes ?? 0) + (cash?.posTPS ?? 0) + (cash?.posTVQ ?? 0) - (cash?.posLivraisons ?? 0) - (cash?.interac ?? 0)) * 100)} />
+              <ExplainerRow label={T?.tenderExpectedBase ?? (fr ? 'Ventes comptant attendues' : 'Expected cash sales')} cents={Math.round((posTotalOf(cash) - (cash?.posLivraisons ?? 0) - (cash?.interac ?? 0)) * 100)} />
               {fieldDef.filter(f => f.sign !== null).map(({ key, label, sign }) => {
                 const cents = cash?.[key] ?? 0;
                 if (cents === 0) return null;
@@ -555,7 +556,7 @@ function AdvancedFieldsPanel({ cash, onChange, showAdvanced, setShowAdvanced, va
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#94a3b8' }}>{T?.tenderExpectedFinal ?? (fr ? 'Caisse attendue' : 'Expected in drawer')}</span>
                   <span style={{ color: '#e2e8f0', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-                    {fmt(Math.round(((cash?.posVentes ?? 0) + (cash?.posTPS ?? 0) + (cash?.posTVQ ?? 0) - (cash?.posLivraisons ?? 0) - (cash?.interac ?? 0)) * 100) + openingFloatCents + (cash?.paid_ins_cents ?? 0) - (cash?.paid_outs_cents ?? 0) - safeDropsTotalCents - (cash?.cash_tips_paid_cents ?? 0) - (cash?.till_transfers_out_cents ?? 0) + (cash?.till_transfers_in_cents ?? 0))}
+                    {fmt(Math.round((posTotalOf(cash) - (cash?.posLivraisons ?? 0) - (cash?.interac ?? 0)) * 100) + openingFloatCents + (cash?.paid_ins_cents ?? 0) - (cash?.paid_outs_cents ?? 0) - safeDropsTotalCents - (cash?.cash_tips_paid_cents ?? 0) - (cash?.till_transfers_out_cents ?? 0) + (cash?.till_transfers_in_cents ?? 0))}
                   </span>
                 </div>
               </div>
