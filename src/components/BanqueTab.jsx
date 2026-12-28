@@ -218,6 +218,10 @@ const UI = {
     taxRefundHint:    "Un remboursement rend la TPS/TVQ réclamée sur l'achat. Entrez la taxe indiquée sur le remboursement; elle est retirée de votre réclamation.",
     taxSaleTitle:     'Taxes incluses dans ce dépôt (TPS/TVQ perçues)',
     taxSaleHint:      "Une vente sans facture (redevances d'un licencié, vente en ligne). Si le montant inclut la TPS/TVQ, entrez-les ou cliquez sur Calculer : elles vont à la TPS/TVQ à payer et paraissent dans votre déclaration. Laissez vide si la vente n'est pas taxable.",
+    depositCloseHint: (from, to) => (from === to
+      ? 'Ce dépôt semble être celui de vos ventes du ' + from + '.'
+      : 'Ce dépôt semble être celui de vos ventes du ' + from + ' au ' + to + '.') + " L'associer évite de compter la vente deux fois. D'où vient cet argent?",
+    depositCloseAccount: { undeposited: 'Comptant de la caisse', card_clearing: 'Règlement des cartes', delivery_receivable: 'Plateforme de livraison' },
     taxSaleRegisterWarn: (from, to) => (from === to ? 'Votre fermeture de caisse du ' + from : 'Vos fermetures de caisse du ' + from + ' au ' + to) + " déclare" + (from === to ? '' : 'nt') + " déjà des ventes et leurs taxes. Si ce dépôt est cet argent (comptant de la caisse ou règlement des cartes), laissez la TPS/TVQ vide ici : l'entrer de nouveau la compterait deux fois dans votre déclaration.",
     taxAutoFillHint:  'Calculer suppose que la totalité du montant est taxable aux taux du Québec. Sinon, saisir les montants exacts de la facture.',
     taxAutoFill:      'Calculer',
@@ -468,6 +472,10 @@ const UI = {
     taxRefundHint:    'A refund gives back the GST/QST claimed on the purchase. Enter the tax shown on the refund; it comes off your claim.',
     taxSaleTitle:     'Tax included in this deposit (GST/QST collected)',
     taxSaleHint:      'A sale with no invoice (a licensee\'s royalties, an online sale). If the amount includes GST/QST, enter it or click Calculate: it goes to GST/QST owing and shows on your return. Leave blank if the sale is not taxable.',
+    depositCloseHint: (from, to) => (from === to
+      ? 'This deposit looks like your sales of ' + from + '.'
+      : 'This deposit looks like your sales of ' + from + ' to ' + to + '.') + ' Matching it avoids counting the sale twice. Where does this money come from?',
+    depositCloseAccount: { undeposited: 'Cash from the till', card_clearing: 'Card settlement', delivery_receivable: 'Delivery platform' },
     taxSaleRegisterWarn: (from, to) => (from === to ? 'Your daily close of ' + from : 'Your daily closes from ' + from + ' to ' + to) + (from === to ? ' already reports' : ' already report') + ' sales and their tax. If this deposit is that money (cash from the till or a card settlement), leave GST/QST empty here: entering it again would count it twice on your return.',
     taxAutoFillHint:  'Calculate assumes the entire amount is taxable at Quebec rates. Otherwise enter the exact amounts from the invoice.',
     taxAutoFill:      'Calculate',
@@ -615,6 +623,22 @@ export default function BanqueTab({ lang = 'fr', t: theme, companyName = '' }) {
   const [categorizingTx, setCategorizingTx]       = useState(null);
   // Daily-close sales in the days a deposit would come from (see registerSalesNear).
   const [registerNear, setRegisterNear]           = useState(null);
+  // Closes of those days that are in the ledger, and the accounts their money
+  // sits in until it reaches the bank (see dailyCloseDepositHint).
+  const [closeHint, setCloseHint]                 = useState(null);
+  useEffect(() => {
+    setCloseHint(null);
+    const tx = categorizingTx;
+    if (!tx || !(Number(tx.amount) > 0) || !window.api?.ledger?.dailyClose?.depositHint) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const r = await window.api.ledger.dailyClose.depositHint(String(tx.transaction_date || '').slice(0, 10));
+        if (live && r && r.days > 0 && r.accounts?.length) setCloseHint(r);
+      } catch (_) { /* no suggestion is shown */ }
+    })();
+    return () => { live = false; };
+  }, [categorizingTx]);
   useEffect(() => {
     setRegisterNear(null);
     const tx = categorizingTx;
@@ -1954,6 +1978,18 @@ export default function BanqueTab({ lang = 'fr', t: theme, companyName = '' }) {
             nameOf={coaName}
             styles={pickerStyles}
           />
+          {closeHint && !closeHint.accounts.some(a => String(a.id) === String(categorizeCoaId)) && (
+            <div style={{ fontSize: 11.5, color: '#f59e0b', padding: '7px 10px', borderRadius: 5, background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.3)', margin: '8px 0 2px', lineHeight: 1.45 }}>
+              {T.depositCloseHint(fmtDate(closeHint.from), fmtDate(closeHint.to))}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                {closeHint.accounts.map(a => (
+                  <button key={a.key} onClick={() => setCategorizeCoaId(String(a.id))} style={{ ...btnSmall, fontSize: 11 }}>
+                    {T.depositCloseAccount[a.key]} ({a.account_number})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '12px 0 4px', cursor: transferDecision ? 'default' : 'pointer' }}>
             <input type="checkbox" checked={effectiveTransfer} disabled={!!transferDecision} onChange={e => setCatTransfer(e.target.checked)}
               style={{ accentColor: '#f97316', marginTop: 3 }} />

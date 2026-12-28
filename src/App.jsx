@@ -72,6 +72,9 @@ import { lineFromProduct } from './utils/invoiceLines.mjs';
 import { syncAiRelay, aiRelayApi } from './services/aiRelay.js';
 import { inboxApi } from './services/billInbox.js';
 import { BILL_INBOX_LIVE } from './inbox/live.mjs';
+import { CLOUD_BACKUP_LIVE } from './backup/live.mjs';
+import { cloudBackupApi } from './services/cloudBackupClient.js';
+import CloudBackupSection,{CloudBackupNotice} from './components/CloudBackupSection.jsx';
 import { CREDIT_NOTE_REASONS, OTHER_REASON, canonicalCreditNoteReason, creditNoteReasonLabel, isRemittanceDeductionReason } from './utils/creditNoteReasons.mjs';
 import CompanyPlanGate from './components/CompanyPlanGate.jsx';
 import RemindersTab from './components/RemindersTab.jsx';
@@ -7296,6 +7299,8 @@ function AppInner(){
   useEffect(()=>{Promise.resolve(window.api?.connector?.setAllowed?.(canUse('aiConnector'))).then(()=>syncAiRelay()).catch(()=>{});},[activePlan,cloudUser]);
   // Emails forwarded to this company's address are fetched while the app is open (only if the owner turned the inbox on).
   useEffect(()=>{if(BILL_INBOX_LIVE&&canUse('billInbox')&&cloudUser)inboxApi.watch();else inboxApi.stopWatch();return()=>inboxApi.stopWatch();},[activePlan,cloudUser]);
+  // The cloud backup looks after itself while the app is open (the main process decides when a copy is due).
+  useEffect(()=>{if(CLOUD_BACKUP_LIVE&&canUse('cloudBackup')&&cloudUser)cloudBackupApi.watch();else cloudBackupApi.stopWatch();return()=>cloudBackupApi.stopWatch();},[activePlan,cloudUser]);
   const [syncStatus,setSyncStatus]=useState(null); // 'synced'|'syncing'|'offline'|'error'|null
   const [isOnline,setIsOnline]=useState(typeof navigator!=="undefined"?navigator.onLine:true);
   const [lastSyncedAt,setLastSyncedAt]=useState(null); // ISO string of last successful sync
@@ -8144,6 +8149,32 @@ function AppInner(){
   },[today.venteNet,selectedDate]);
   const isClosed=!!closedDays[selectedDate];
 
+  // ── The closed day in the ledger ──────────────────────────────────────────
+  // A closed day is posted to the general ledger as one entry (main process,
+  // rules in src/utils/closePosting.mjs). The main process reads the day as
+  // stored, so the day is saved first. A refusal is shown by the main process.
+  const [closeLedger,setCloseLedger]=useState(null); // {date,on,state,entryNumber,blocked} | null
+  const refreshCloseLedger=useCallback(async(key)=>{
+    if(!window.api?.ledger?.dailyClose)return;
+    try{const st=await window.api.ledger.dailyClose.status(key);if(st?.ok)setCloseLedger(st);}catch(e){}
+  },[]);
+  const postCloseToLedger=useCallback(async(key)=>{
+    if(!window.api?.ledger?.dailyClose)return null;
+    try{
+      // Saved only when the day is in what the screen holds: never an empty set over the stored days.
+      if(liveDataRef.current?.[key])await window.api.storage.set("dicann-v7",JSON.stringify(liveDataRef.current));
+      const r=await window.api.ledger.dailyClose.post(key);
+      await refreshCloseLedger(key);
+      return r;
+    }catch(e){console.error('[ledger] daily close',key,e);return null;}
+  },[refreshCloseLedger]);
+  // Where the day on screen stands, checked again once an edit has been saved.
+  useEffect(()=>{
+    if(!isClosed){setCloseLedger(null);return;}
+    if(saving)return;
+    refreshCloseLedger(selectedDate);
+  },[selectedDate,isClosed,saving,refreshCloseLedger]);
+
   // ── Close Status (state machine) ──────────────────────────────────────────
   // not_started | in_progress | closed_clean | closed_with_warnings
   const getCloseStatus=React.useCallback((dateKey)=>{
@@ -8253,16 +8284,27 @@ function AppInner(){
     // Apply locally captured reasons from modal to cash objects
     const _closeShiftMode=closePolicy?.shift_mode_enabled&&currentShiftKey;
     const baseCashes=_closeShiftMode?(liveDataRef.current[key]?.shiftCashes?.[currentShiftKey]||[]):(liveDataRef.current[key]?.cashes||[]);
+    // Use carry-forward float cents so the variance formula matches what the UI shows
+    const _closeCfCents=_closeShiftMode?(shiftFloatOverride??sessionsForDay.find(s=>s.shift_key===precedingShiftKey(currentShiftKey))?.carry_forward_float_cents??0):0;
+    // The float the shift opened with is kept on the register: the ledger entry
+    // of the day reads it, so it books the variance this screen shows.
+    const _openedCents=_closeCfCents>0?_closeCfCents:null;
     const mergedCashes=baseCashes.map((c,idx)=>{
       const r=localReasons[idx];
-      if(!r?.code)return c;
-      const merged={...c,varianceReasonCode:r.code,varianceReasonText:r.text||''};
+      let merged=c;
+      if(r?.code)merged={...merged,varianceReasonCode:r.code,varianceReasonText:r.text||''};
+      if((merged.opening_float_cents??null)!==_openedCents)merged={...merged,opening_float_cents:_openedCents};
+      if(merged===c)return c;
       if(_closeShiftMode)updShiftCash(key,currentShiftKey,idx,merged);else updCash(key,idx,merged);
       return merged;
     });
+    // What is posted is the day as stored, and the edits above reach the stored
+    // copy only after this function: the registers as closed go in now.
+    if(mergedCashes.length>0&&liveDataRef.current?.[key]){
+      const dayNow=liveDataRef.current[key];
+      liveDataRef.current={...liveDataRef.current,[key]:_closeShiftMode?{...dayNow,shiftCashes:{...(dayNow.shiftCashes||{}),[currentShiftKey]:mergedCashes}}:{...dayNow,cashes:mergedCashes}};
+    }
     // Save a register closure for every register (not just those with modal-captured reasons)
-    // Use carry-forward float cents so the variance formula matches what the UI shows
-    const _closeCfCents=_closeShiftMode?(shiftFloatOverride??sessionsForDay.find(s=>s.shift_key===precedingShiftKey(currentShiftKey))?.carry_forward_float_cents??0):0;
     mergedCashes.forEach((c,idx)=>{
       const v=computeRegisterVariance(c,_closeCfCents>0?_closeCfCents:null);
       window.api?.closeAssurance?.closure?.save({
@@ -8278,11 +8320,20 @@ function AppInner(){
       window.api.snapshot.save(key,mergedData).catch(()=>{});
     }
     const closeStatus=cd.allBal?'closed_clean':'closed_with_warnings';
-    // In shift mode only lock the day when the final shift is closed
-    if(!closePolicy?.shift_mode_enabled||shiftIsFinal||currentShiftKey==='final'){
+    // In shift mode only lock the day when the final shift is closed. A shift
+    // reopened after the day was complete locks the day again when it is closed
+    // again (the "final shift" switch is not kept between visits), once no other
+    // shift of the day is still open: without this the day stayed unlocked and
+    // out of the ledger.
+    const _thisSess=sessionsForDay.find(s=>s.shift_key===currentShiftKey);
+    const _dayWasFinal=sessionsForDay.some(s=>s.is_final_shift)&&sessionsForDay.every(s=>s.shift_key===currentShiftKey||(s.status!=='draft'&&s.status!=='reopened'));
+    const _isFinalShift=shiftIsFinal||!!_thisSess?.is_final_shift;
+    if(!closePolicy?.shift_mode_enabled||shiftIsFinal||currentShiftKey==='final'||_dayWasFinal){
       const next={...closedDays,[key]:{closedAt,allBal:cd.allBal,closeStatus}};
       setClosedDays(next);
       window.api.storage.set("balanceiq-closed-days",JSON.stringify(next)).catch(saveFailed("balanceiq-closed-days"));
+      // The day is locked: its sales go to the general ledger.
+      postCloseToLedger(key);
     }
     logUpdate('daily','jour',key,'fermeture',null,closedAt);
     setShowCloseReview(false);
@@ -8301,7 +8352,7 @@ function AppInner(){
         await window.api.closeAssurance.session.setCarryForward({
           id:session.id,
           carry_forward_float_cents:totalFloatCents,
-          is_final_shift:shiftIsFinal?1:0,
+          is_final_shift:_isFinalShift?1:0,
         }).catch(()=>{});
         // Write override approval rows for warning overrides captured in the modal
         const {overrideReasons={},overrideActor=null}=overrideData||{};
@@ -8332,7 +8383,7 @@ function AppInner(){
           .then(all=>setSessionsForDay(all||[])).catch(()=>{});
       }).catch(()=>{});
     }
-  },[selectedDate,closedDays,computeDay,updCash,closePolicy,closeReviewData,shiftIsFinal,currentShiftKey]);
+  },[selectedDate,closedDays,computeDay,updCash,updShiftCash,closePolicy,closeReviewData,shiftIsFinal,currentShiftKey,postCloseToLedger,sessionsForDay,shiftFloatOverride]);
 
   // Load checklist entries for the selected date (fills gaps not covered by range load)
   useEffect(()=>{
@@ -8902,7 +8953,7 @@ function AppInner(){
                 </button>
               ))}
             </div>);
-          })()}{/* ── DATE NAV ── */}<div style={{padding:"8px 20px 0"}}>{/* Tab banners - first visit only */}
+          })()}{/* ── DATE NAV ── */}<div style={{padding:"8px 20px 0"}}>{CLOUD_BACKUP_LIVE&&canUse('cloudBackup')&&cloudUser&&<CloudBackupNotice lang={lang}/>}{/* Tab banners - first visit only */}
  {at("operations","daily")&&<TabBanner title={T.bannerDailyTitle} desc={T.bannerDailyDesc} settingsHint={T.bannerDailySettings} dismissed={dismissedBanners.has("daily")} onDismiss={()=>dismissBanner("daily")}/>}
  {at("operations","monthly")&&<TabBanner title={T.bannerMonthlyTitle} desc={T.bannerMonthlyDesc} settingsHint={T.bannerMonthlySettings} dismissed={dismissedBanners.has("monthly")} onDismiss={()=>dismissBanner("monthly")}/>}
  {at("today","encaisse")&&<TabBanner title={T.bannerEncaisseTitle} desc={T.bannerEncaisseDesc} settingsHint={T.bannerEncaisseSettings} dismissed={dismissedBanners.has("encaisse")} onDismiss={()=>dismissBanner("encaisse")}/>}
@@ -9022,6 +9073,15 @@ function AppInner(){
               return(<div style={{display:"flex",gap:8,justifyContent:"center",alignItems:"center",flexWrap:"wrap"}}><div style={{padding:"6px 10px",borderRadius:6,background:"rgba(34,197,94,0.07)",border:"1px solid rgba(34,197,94,0.2)",fontSize:12,color:"#16a34a",fontWeight:700}}>{T.closeDayBadge}{timeStr?` - ${timeStr}`:''}</div><button onClick={()=>setShowTipPool(true)} style={{background:"linear-gradient(135deg,#f59e0b,#d97706)",border:"none",borderRadius:8,color:"#fff",padding:"6px 14px",fontSize:12,fontWeight:700,cursor:"pointer"}}>
  {lang==='en'?'Tip Pool':'Pourboires'}</button></div>);
             })()}
+
+            {isClosed&&closeLedger?.date===selectedDate&&(closeLedger.on||closeLedger.entryNumber)&&closeLedger.state!=='nothing'&&(
+              closeLedger.state==='posted'
+                ?<div style={{textAlign:"center",fontSize:11,color:t.textMuted}}>{T.closeLedgerPosted(selectedDate)}{closeLedger.entryNumber?` (${closeLedger.entryNumber})`:''}</div>
+                :<div style={{display:"flex",gap:8,justifyContent:"center",alignItems:"center",flexWrap:"wrap",padding:"6px 10px",borderRadius:6,background:"rgba(245,158,11,0.08)",border:"1px solid rgba(245,158,11,0.3)",fontSize:12,color:"#f59e0b"}}>
+                  <span>{closeLedger.blocked==='taxes_blank'?T.closeLedgerTaxesBlank:closeLedger.state==='changed'?T.closeLedgerChanged:T.closeLedgerMissing}</span>
+                  {!closeLedger.blocked&&<button onClick={()=>postCloseToLedger(selectedDate)} style={{background:"none",border:"1px solid rgba(245,158,11,0.5)",borderRadius:6,color:"#f59e0b",padding:"3px 10px",fontSize:11,fontWeight:700,cursor:"pointer"}}>{closeLedger.state==='changed'?T.closeLedgerUpdateBtn:T.closeLedgerPostBtn}</button>}
+                </div>
+            )}
 
             {/* Confirmation modal for close-out */}
             <CloseReviewModal
@@ -9435,7 +9495,7 @@ function AppInner(){
                         else alert(''+(r.message||'Error'));
                       }} style={{padding:"7px 14px",borderRadius:8,border:"1px solid rgba(239,68,68,0.4)",background:"rgba(239,68,68,0.06)",color:"#ef4444",cursor:"pointer",fontWeight:700,fontSize:12,fontFamily:"'Satoshi',-apple-system,BlinkMacSystemFont,sans-serif"}}>
                          {lang==='en'?'Clear demo data':'Effacer les démos'}</button>)}</div><div style={{fontSize:10,color:t.textMuted,marginTop:5}}>{lang==='en'?'90 days • 3 months P&L • 8 clients • bakery forecasts':'90 jours • 3 mois P&L • 8 clients • prévisions boulangerie'}</div></div></div></CfgCard>{/* ── CLOUD ACCOUNT + SUBSCRIPTION (grouped) ── */}
-            {!canUse('cloudBackup')&&!cloudUser&&<UpgradeHint promptKey="config_cloud_sync" message={T.upgPromptCloudSync} icon="" t={t}/>}<CloudAccountSection cloudUser={cloudUser} syncStatus={syncStatus} onSignIn={handleCloudSignIn} onSignUp={handleCloudSignUp} onSignOut={handleCloudSignOut} onResetPassword={handleCloudResetPassword} onRefreshPlan={handleRefreshPlan} t={t} T={T}/><SubscriptionSection cloudUser={cloudUser} activePlan={activePlan} orgId={getCloudOrgId()} onPlanRefreshed={p=>{setPlan(p);setActivePlan(p);}} t={t} T={T}/>
+            {!canUse('cloudBackup')&&!cloudUser&&<UpgradeHint promptKey="config_cloud_sync" message={T.upgPromptCloudSync} icon="" t={t}/>}<CloudAccountSection cloudUser={cloudUser} syncStatus={syncStatus} onSignIn={handleCloudSignIn} onSignUp={handleCloudSignUp} onSignOut={handleCloudSignOut} onResetPassword={handleCloudResetPassword} onRefreshPlan={handleRefreshPlan} t={t} T={T}/>{CLOUD_BACKUP_LIVE&&canUse('cloudBackup')&&cloudUser&&<CloudBackupSection lang={lang} t={t}/>}<SubscriptionSection cloudUser={cloudUser} activePlan={activePlan} orgId={getCloudOrgId()} onPlanRefreshed={p=>{setPlan(p);setActivePlan(p);}} t={t} T={T}/>
             {/* ── JOIN FRANCHISE NETWORK (restaurant/franchisee mode only) ── */}
             {appMode!=="franchiseur"&&<JoinNetworkCard cloudUser={cloudUser} franchiseeOrgId={getCloudOrgId()} t={t} T={T}/>}
             {/* ── PRÉVISIONS MODULE TOGGLE ── */}<CfgCard id="previsions" title={T.prevTitle} cfgExpanded={cfgExpanded} onToggle={toggleCfg}><div style={{fontSize:11,color:t.textMuted,marginBottom:10}}>{T.prevDesc}</div><div style={{display:"flex",alignItems:"center",gap:10}}><button onClick={async()=>{const v=!previsionsEnabled;setPrevisionsEnabled(v);await window.api.storage.set("balanceiq-previsions-enabled",v?"1":"0");if(v&&activeTab!=="previsions"){}}} style={{padding:"5px 18px",borderRadius:20,border:`1px solid ${previsionsEnabled?"#f97316":t.cardBorder}`,background:previsionsEnabled?"rgba(249,115,22,0.15)":t.section,color:previsionsEnabled?"#f97316":t.textSub,cursor:"pointer",fontWeight:700,fontSize:12,transition:"all 0.15s"}}>{previsionsEnabled?T.prevToggleOn:T.prevToggleOff}</button>{previsionsEnabled&&<span style={{fontSize:11,color:"#22c55e"}}>{lang==="en"?"Tab active in main navigation":"Onglet actif dans la navigation principale"}</span>}</div></CfgCard>{/* ── SECTION TOOLTIPS TOGGLE ── */}<CfgCard id="sectionTooltips" title={T.showTooltipsLabel} cfgExpanded={cfgExpanded} onToggle={toggleCfg}><div style={{fontSize:11,color:t.textMuted,marginBottom:10}}>{T.showTooltipsDesc}</div><button onClick={async()=>{const v=!showSectionTooltips;setShowSectionTooltips(v);await window.api.storage.set("balanceiq-section-tooltips",v?"1":"0");}} style={{padding:"5px 18px",borderRadius:20,border:`1px solid ${showSectionTooltips?"#f97316":t.cardBorder}`,background:showSectionTooltips?"rgba(249,115,22,0.15)":t.section,color:showSectionTooltips?"#f97316":t.textSub,cursor:"pointer",fontWeight:700,fontSize:12,transition:"all 0.15s"}}>{showSectionTooltips?T.showTooltipsOn:T.showTooltipsOff}</button></CfgCard>{/* ── TODAY-AT-A-GLANCE TOGGLE ── */}<CfgCard id="glanceCard" title={T.glanceConfigLabel} cfgExpanded={cfgExpanded} onToggle={toggleCfg}><div style={{fontSize:11,color:t.textMuted,marginBottom:10}}>{T.glanceConfigHint}</div><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><button onClick={()=>{const v=apiConfig.glanceEnabled===false;const nc={...apiConfig,glanceEnabled:v};setApiConfig(nc);saveApiCfg(nc);}} style={{padding:"5px 18px",borderRadius:20,border:`1px solid ${apiConfig.glanceEnabled!==false?"#f97316":t.cardBorder}`,background:apiConfig.glanceEnabled!==false?"rgba(249,115,22,0.15)":t.section,color:apiConfig.glanceEnabled!==false?"#f97316":t.textSub,cursor:"pointer",fontWeight:700,fontSize:12,transition:"all 0.15s"}}>{apiConfig.glanceEnabled!==false?T.prevToggleOn:T.prevToggleOff}</button>{apiConfig.glanceEnabled!==false&&glanceDismissedDate===todayKey&&<button onClick={()=>{setGlanceDismissedDate(null);window.api.storage.set("balanceiq-glance-date","").catch(saveFailed("balanceiq-glance-date"));}} style={{padding:"5px 14px",borderRadius:20,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:"pointer",fontSize:11}}>{lang==='fr'?'Afficher maintenant':'Show now'}</button>}</div></CfgCard>{/* ── ONBOARDING GUIDE ── */}<CfgCard id="onboardingCard" title={lang==='fr'?'Guide de démarrage':'Getting Started Guide'} cfgExpanded={cfgExpanded} onToggle={toggleCfg}><div style={{fontSize:11,color:t.textMuted,marginBottom:10}}>{lang==='fr'?`Progression: ${obDone}/${obItems.length} étapes complétées.`:`Progress: ${obDone}/${obItems.length} steps completed.`}</div><div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}><button onClick={()=>setShowObChecklist(true)} style={{padding:"5px 14px",borderRadius:20,border:"1px solid rgba(249,115,22,0.35)",background:"rgba(249,115,22,0.08)",color:"#f97316",cursor:"pointer",fontSize:11,fontWeight:700}}>

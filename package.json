@@ -1,6 +1,6 @@
 {
   "name": "balanceiq",
-  "version": "1.113.0",
+  "version": "1.114.0",
   "description": "L'intelligence derrière vos chiffres.",
   "main": "main.js",
   "scripts": {
@@ -84,6 +84,8 @@
       "src/services/**/*",
       "src/utils/**/*",
       "src/connector/**/*",
+      "src/inbox/**/*",
+      "src/backup/**/*",
       "!**/*.test.*",
       "node_modules/**/*",
       "!node_modules/**/better-sqlite3/build/Release/.deps/**",

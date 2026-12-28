@@ -15,6 +15,21 @@ contextBridge.exposeInMainWorld('api', {
     commitPaymentRemoval: (opts) => ipcRenderer.invoke('invoices:commitPaymentRemoval', opts),
   },
   // Emails forwarded to the company's private address, once brought down to this computer.
+  // The cloud backup. `token` is the BalanceIQ sign-in the screen holds; the key
+  // that seals the backups stays in the main process.
+  cloudBackup: {
+    status: (token) => ipcRenderer.invoke('cloudBackup:status', token),
+    proposeCode: (token) => ipcRenderer.invoke('cloudBackup:proposeCode', token),
+    setUp: (token, code, opts) => ipcRenderer.invoke('cloudBackup:setUp', token, code, opts),
+    unlock: (token, code) => ipcRenderer.invoke('cloudBackup:unlock', token, code),
+    run: (token, opts) => ipcRenderer.invoke('cloudBackup:run', token, opts),
+    list: (token) => ipcRenderer.invoke('cloudBackup:list', token),
+    runIfDue: (token) => ipcRenderer.invoke('cloudBackup:runIfDue', token),
+    testRestore: (token, opts) => ipcRenderer.invoke('cloudBackup:testRestore', token, opts),
+    restore: (token, opts) => ipcRenderer.invoke('cloudBackup:restore', token, opts),
+    history: (token) => ipcRenderer.invoke('cloudBackup:history', token),
+    erase: (token) => ipcRenderer.invoke('cloudBackup:erase', token),
+  },
   inbox: {
     store: (item) => ipcRenderer.invoke('inbox:store', item),
     list: () => ipcRenderer.invoke('inbox:list'),
@@ -326,6 +341,17 @@ contextBridge.exposeInMainWorld('api', {
     openingBalances: {
       preview: (asOf, targets) => ipcRenderer.invoke('ledger:opening:preview', asOf, targets),
       post:    (asOf, targets) => ipcRenderer.invoke('ledger:opening:post', asOf, targets),
+    },
+    dailyClose: {
+      post:        (date)         => ipcRenderer.invoke('ledger:dailyClose:post', date),
+      reverse:     (date, reason) => ipcRenderer.invoke('ledger:dailyClose:reverse', date, reason),
+      preview:     (date)         => ipcRenderer.invoke('ledger:dailyClose:preview', date),
+      status:      (date)         => ipcRenderer.invoke('ledger:dailyClose:status', date),
+      month:       (month)        => ipcRenderer.invoke('ledger:dailyClose:month', month),
+      postMonth:   (month)        => ipcRenderer.invoke('ledger:dailyClose:postMonth', month),
+      startGet:    ()             => ipcRenderer.invoke('ledger:dailyClose:startGet'),
+      startSet:    (date)         => ipcRenderer.invoke('ledger:dailyClose:startSet', date),
+      depositHint: (date)         => ipcRenderer.invoke('ledger:dailyClose:depositHint', date),
     },
     audit:        { list: (opts)        => ipcRenderer.invoke('ledger:audit:list', opts) },
   },

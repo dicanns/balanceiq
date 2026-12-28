@@ -37,6 +37,7 @@ const {
   supplierBillRepairTaxAccounts,
   bankNeedsCategorizingCount, firstRunFacts,
   getAllTablesForBackup, restoreAllTablesFromBackup, backupDatabaseFile, backupRestoreVerdict,
+  backupRestoreCheck, cloudBackupLogAdd, cloudBackupLogList, cloudBackupLastGood, vaultDocumentsForBackup,
   syncQueuePush, syncQueuePeek, syncQueueDelete, syncQueueIncrementAttempts, syncQueueLength,
   auditInsert, auditQuery, getDeviceId,
   snapshotSave, snapshotGetByDate, snapshotGetLatest, snapshotListDates,
@@ -86,6 +87,8 @@ const {
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
   taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
+  ledgerSalesStartGet, ledgerSalesStartSet, dailyClosePreview, dailyClosePost, dailyCloseUnpost, dailyCloseStatus,
+  dailyCloseMonth, dailyClosePostMonth, dailyCloseDepositHint,
   taxSuspenseList, taxSuspenseClassifyAsCashExpense, taxSuspenseReverseCategorization,
   taxProfileList, taxProfileUpsert, taxProfileDelete,
   taxRegistrationGet, taxRegistrationSave,
@@ -289,8 +292,10 @@ const BACKUP_KEEP_DAYS = 30;
 
 // Dialogs and errors raised from this process, in the language the app runs in.
 const { createMainStrings } = require('./src/services/mainStrings.cjs');
-const tm = createMainStrings(() => companies.getUiLang(USER_DATA_DIR)
-  || (String(app.getLocale() || '').toLowerCase().startsWith('fr') ? 'fr' : 'en'));
+// The language of the screens, for the words the main process writes itself.
+const uiLang = () => companies.getUiLang(USER_DATA_DIR)
+  || (String(app.getLocale() || '').toLowerCase().startsWith('fr') ? 'fr' : 'en');
+const tm = createMainStrings(uiLang);
 
 // ── SECRETS AT REST ──────────────────────────────────────────────────────────
 // Credentials pass through here on every read and write of their storage keys,
@@ -836,6 +841,14 @@ ipcMain.handle('backup:restore', async () => {
     return { error: tm('restoreInvalid') };
   }
 
+  return restoreBackupData(win, data);
+});
+
+// Replace the books with a backup, whatever it came from (a file, the cloud):
+// the same checks, the same questions to the owner, the same safety copy first.
+//   finish  false when the caller has more to bring back (the documents of a
+//           cloud backup) before the screen is told it is done
+async function restoreBackupData(win, data, { finish = true } = {}) {
   // Support both new format (schemaVersion + sqlite) and legacy format
   const isNewFormat = data.schemaVersion !== undefined && data.sqlite !== undefined;
   const isLegacyFormat = !isNewFormat && data.liveData !== undefined;
@@ -926,16 +939,17 @@ ipcMain.handle('backup:restore', async () => {
     }
   }
 
-  await dialog.showMessageBox(win, {
-    type: 'info',
-    buttons: ['OK'],
-    title: 'BalanceIQ',
-    message: '✓ ' + tm('restoreDone'),
-  });
-
-  win.webContents.reload();
+  if (finish) await finishRestore(win);
   return { success: true };
-});
+}
+
+async function finishRestore(win, detail = '', { reload = true } = {}) {
+  const box = { type: 'info', buttons: ['OK'], title: 'BalanceIQ', message: '✓ ' + tm('restoreDone'), detail };
+  await (win && !win.isDestroyed() ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
+  if (!reload) return;
+  const target = win || BrowserWindow.getAllWindows()[0];
+  if (target) target.webContents.reload();
+}
 
 // IPC handlers - auto-backup info + open folder
 ipcMain.handle('backup:getInfo', () => {
@@ -2329,8 +2343,10 @@ function notifyLedgerFailure(res) {
   if (Date.now() - _ledgerFailureShownAt < 5000) return;
   _ledgerFailureShownAt = Date.now();
   const closed = /PERIOD_CLOSED/.test(error);
+  const taxesBlank = /CLOSE_TAXES_BLANK/.test(error);
   const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
-  const box = { type: 'warning', buttons: ['OK'], title: 'BalanceIQ', message: tm(closed ? 'ledgerClosedPeriod' : 'ledgerPostFailed'), detail: closed ? '' : error };
+  const message = tm(closed ? 'ledgerClosedPeriod' : taxesBlank ? 'ledgerCloseTaxesBlank' : 'ledgerPostFailed');
+  const box = { type: 'warning', buttons: ['OK'], title: 'BalanceIQ', message, detail: closed || taxesBlank ? '' : error };
   (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box)).catch(() => {});
 }
 function ledgerHandle(channel, fn) {
@@ -2805,6 +2821,19 @@ ipcMain.handle('tax:period:save',               (_e, data)                      
 ipcMain.handle('tax:period:markFiled',          (_e, id, confirmNum, paidAmt)           => taxPeriodMarkFiled(id, confirmNum, paidAmt));
 ipcMain.handle('tax:period:list',               ()                                      => taxPeriodList());
 ipcMain.handle('tax:registerSalesNear',         (_e, date)                              => registerSalesNear(date));
+
+// ── The daily close in the ledger (rules in src/utils/closePosting.mjs) ──────
+// Posting reads the day as stored: the screen saves it before asking. A refusal
+// (closed month, missing account) goes through ledgerHandle, so it is shown.
+ledgerHandle('ledger:dailyClose:post',      (_e, date)         => dailyClosePost(date, undefined, { lang: uiLang() }));
+ledgerHandle('ledger:dailyClose:reverse',   (_e, date, reason) => dailyCloseUnpost(date, reason || null));
+ledgerHandle('ledger:dailyClose:postMonth', (_e, month)        => dailyClosePostMonth(month, undefined, { lang: uiLang() }));
+ipcMain.handle('ledger:dailyClose:preview',     (_e, date)  => dailyClosePreview(date, undefined, { lang: uiLang() }));
+ipcMain.handle('ledger:dailyClose:status',      (_e, date)  => dailyCloseStatus(date));
+ipcMain.handle('ledger:dailyClose:month',       (_e, month) => dailyCloseMonth(month));
+ipcMain.handle('ledger:dailyClose:startGet',    ()          => ledgerSalesStartGet());
+ipcMain.handle('ledger:dailyClose:startSet',    (_e, date)  => ledgerSalesStartSet(date));
+ipcMain.handle('ledger:dailyClose:depositHint', (_e, date)  => dailyCloseDepositHint(date));
 ipcMain.handle('tax:suspense:list',             (_e, opts)                              => taxSuspenseList(opts));
 ipcMain.handle('tax:suspense:classifyCash',     (_e, txId, coaId, reason)               => taxSuspenseClassifyAsCashExpense(txId, coaId, reason));
 ipcMain.handle('tax:suspense:reverse',          (_e, txId)                              => taxSuspenseReverseCategorization(txId));
@@ -3320,6 +3349,153 @@ function resolveVaultPath(relOrAbs) {
   if (!resolved.startsWith(root + path.sep) && resolved !== root) return null;
   return resolved;
 }
+
+// ── Cloud backup ─────────────────────────────────────────────────────────────
+// The whole flow is in src/backup/cloudBackup.mjs; this hands it the cloud, the
+// keychain, the books and the vault. The screen holds the sign-in and passes it
+// with each call; it never sees the key. Off until CLOUD_BACKUP_LIVE is true.
+const { CLOUD_BACKUP_LIVE } = require('./src/backup/live.mjs');
+const { createCloudBackup, MAX_FILE_BYTES: CLOUD_MAX_FILE_BYTES } = require('./src/backup/cloudBackup.mjs');
+
+// The key that seals the backups, kept beside the company's data and encrypted
+// with the computer's keychain. It is not in the database, so it is in no
+// backup, and no screen can read it. Without a keychain it is not kept at all.
+const cloudBackupKeyFile = () => path.join(COMPANY_DATA_DIR, 'cloud-backup-key');
+const cloudBackupKeyStore = {
+  // Asked before a key record is sent anywhere: a key that cannot be kept here is not made.
+  ready() { try { return safeStorage.isEncryptionAvailable(); } catch (_) { return false; } },
+  get() {
+    try {
+      if (!safeStorage.isEncryptionAvailable() || !fs.existsSync(cloudBackupKeyFile())) return null;
+      return JSON.parse(safeStorage.decryptString(fs.readFileSync(cloudBackupKeyFile())));
+    } catch (_) { return null; }
+  },
+  set(key) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('keychain_unavailable');
+    const file = cloudBackupKeyFile();
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, safeStorage.encryptString(JSON.stringify(key)), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  },
+  clear() { try { fs.unlinkSync(cloudBackupKeyFile()); } catch (_) {} },
+};
+
+// A document's place in the vault, whichever computer wrote the path.
+const cloudVaultPath = (rel) => resolveVaultPath(String(rel || '').split(/[\\/]+/).join(path.sep));
+
+let _cloudBackup = null;
+function cloudBackupService() {
+  if (_cloudBackup) return _cloudBackup;
+  const fn = `${SUPABASE_URL}/functions/v1/company-backup`;
+  _cloudBackup = createCloudBackup({
+    storageOrigin: new URL(SUPABASE_URL).origin,
+    appVersion: app.getVersion(),
+    companyId: ACTIVE_COMPANY?.id || null,
+    // Nothing of a reply is logged: it can hold a signed link.
+    call: async (token, route, body) => {
+      const res = await net.fetch(`${fn}${route}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${String(token).replace(/[\r\n]/g, '')}` },
+        body: JSON.stringify(body || {}),
+      });
+      let data = null;
+      try { data = JSON.parse(await res.text()); } catch (_) { data = null; }
+      return { ok: res.ok, status: res.status, data };
+    },
+    putBytes: async (url, bytes) => {
+      const res = await net.fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
+      return { ok: res.ok, status: res.status };
+    },
+    getBytes: async (url, maxBytes) => {
+      const res = await net.fetch(url);
+      if (!res.ok) return { ok: false, status: res.status };
+      if (Number(res.headers.get('content-length') || 0) > maxBytes) return { ok: false, status: 413 };
+      const bytes = Buffer.from(await res.arrayBuffer());
+      return bytes.length > maxBytes ? { ok: false, status: 413 } : { ok: true, status: res.status, bytes };
+    },
+    buildBackup: () => buildBackupData(),
+    keyStore: cloudBackupKeyStore,
+    vault: {
+      list: () => vaultDocumentsForBackup(),
+      read: (rel) => {
+        const file = cloudVaultPath(rel);
+        if (!file || fs.statSync(file).size > CLOUD_MAX_FILE_BYTES) throw new Error('vault_file');
+        return fs.readFileSync(file);
+      },
+      has: (rel) => { const file = cloudVaultPath(rel); return !!file && fs.existsSync(file); },
+      write: (rel, bytes) => {
+        const file = cloudVaultPath(rel);
+        if (!file) throw new Error('vault_file');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, bytes);
+        fs.renameSync(tmp, file);
+      },
+    },
+    checkRestore: (data) => backupRestoreCheck(data),
+    applyRestore: async (data) => {
+      const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+      const res = await restoreBackupData(win, data, { finish: false });
+      if (res?.success) return { ok: true };
+      return { ok: false, cancelled: !!res?.cancelled, error: res?.cancelled ? 'cancelled' : 'restore_failed', detail: res?.error || '' };
+    },
+    // The screen still shows the books as they were: it is reloaded as soon as
+    // they are replaced, before the documents come down.
+    afterApply: () => {
+      for (const w of BrowserWindow.getAllWindows()) { try { w.webContents.reload(); } catch (_) { /* a closed window */ } }
+    },
+    log: (entry) => { cloudBackupLogAdd(entry); },
+    lastGood: () => cloudBackupLastGood(),
+  });
+  return _cloudBackup;
+}
+
+// One at a time, and nothing at all while the switch is off. `token` is the
+// owner's BalanceIQ sign-in, passed by the screen for this call only.
+let _cloudBackupBusy = false;
+function cloudBackupHandle(channel, fn, { exclusive = true } = {}) {
+  ipcMain.handle(channel, async (_e, token, ...args) => {
+    if (!CLOUD_BACKUP_LIVE) return { ok: false, error: 'not_available' };
+    if (!SUPABASE_URL) return { ok: false, error: 'unreachable' };
+    if (typeof token !== 'string' || token.length < 20 || token.length > 8000) return { ok: false, error: 'signed_out' };
+    if (exclusive && _cloudBackupBusy) return { ok: false, error: 'busy' };
+    if (exclusive) _cloudBackupBusy = true;
+    try { return await fn(cloudBackupService(), token, ...args); }
+    catch (_) { return { ok: false, error: 'failed' }; }
+    finally { if (exclusive) _cloudBackupBusy = false; }
+  });
+}
+const cloudCode = (v) => (typeof v === 'string' && v.length <= 80 ? v : '');
+// The copy the owner picked, or null for the newest.
+const cloudCopyId = (v) => (typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v) ? v : null);
+cloudBackupHandle('cloudBackup:status',      (svc, token) => svc.status(token), { exclusive: false });
+cloudBackupHandle('cloudBackup:proposeCode', (svc) => svc.proposeCode(), { exclusive: false });
+cloudBackupHandle('cloudBackup:setUp',       (svc, token, code, opts) => svc.setUp(token, cloudCode(code), { replace: opts?.replace === true }));
+cloudBackupHandle('cloudBackup:unlock',      (svc, token, code) => svc.unlock(token, cloudCode(code)));
+cloudBackupHandle('cloudBackup:run',         (svc, token, opts) => svc.run(token, { reason: 'manual', confirmFirst: opts?.confirmFirst === true }));
+cloudBackupHandle('cloudBackup:list',        (svc, token) => svc.list(token), { exclusive: false });
+cloudBackupHandle('cloudBackup:runIfDue',    (svc, token) => svc.runIfDue(token));
+cloudBackupHandle('cloudBackup:testRestore', (svc, token, opts) => svc.testRestore(token, { id: cloudCopyId(opts?.id), code: cloudCode(opts?.code) || null }));
+cloudBackupHandle('cloudBackup:restore',     async (svc, token, opts) => {
+  const res = await svc.restore(token, { id: cloudCopyId(opts?.id), code: cloudCode(opts?.code) || null });
+  if (res.ok) {
+    const d = res.documents || {};
+    const detail = d.total ? tm('cloudRestoreDocuments').replace('{fetched}', (d.fetched || 0) + (d.present || 0)).replace('{total}', d.total) : '';
+    // The screen was reloaded when the books were replaced (afterApply).
+    await finishRestore(BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0], detail, { reload: false });
+  }
+  return res;
+});
+cloudBackupHandle('cloudBackup:history',     () => ({ ok: true, rows: cloudBackupLogList(10) }), { exclusive: false });
+// Erasing every cloud copy is confirmed here, in a window of the computer's own.
+cloudBackupHandle('cloudBackup:erase',       async (svc, token) => {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const box = { type: 'warning', buttons: [tm('cancel'), tm('cloudEraseConfirmBtn')], defaultId: 0, cancelId: 0, title: 'BalanceIQ', message: tm('cloudEraseConfirm') };
+  const { response } = await (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
+  if (response === 0) return { ok: false, cancelled: true, error: 'cancelled' };
+  return svc.eraseAll(token);
+});
 
 ipcMain.handle('vault:open', (_e, docId) => {
   const { rows } = vaultListAll({ limit: 9999 });
@@ -3840,7 +4016,19 @@ ipcMain.handle('close:policy:save',           (_e, policy)     => closePolicySav
 ipcMain.handle('close:session:get',             (_e, id)         => closeSessionGet(id));
 ipcMain.handle('close:session:list',            (_e, opts)       => closeSessionList(opts || {}));
 ipcMain.handle('close:session:createOrLoad',    (_e, opts)       => closeSessionCreateOrLoad(opts));
-ipcMain.handle('close:session:transition',      (_e, opts)       => closeSessionTransition(withVerifiedActor(opts)));
+// Reopening a day takes its entry back out of the ledger in the same step
+// (closeSessionTransition). When the ledger refuses, the day stays closed and
+// the operator is told why, in words.
+ipcMain.handle('close:session:transition', (_e, opts) => {
+  const verified = withVerifiedActor(opts);
+  try { return closeSessionTransition(verified); }
+  catch (err) {
+    const error = String(err?.message ?? err);
+    if (verified?.to !== 'reopened' || !/^ERR_/.test(error)) throw err;
+    notifyLedgerFailure({ ok: false, error });
+    throw new Error(tm(/PERIOD_CLOSED/.test(error) ? 'ledgerClosedPeriod' : 'ledgerPostFailed'));
+  }
+});
 ipcMain.handle('close:session:setCarryForward', (_e, opts)       => closeStoreCarryForward(opts || {}));
 ipcMain.handle('close:approval:create',       (_e, opts)       => closeApprovalCreate(withVerifiedActor(opts)));
 ipcMain.handle('close:approval:list',         (_e, sessionId)  => closeApprovalList(sessionId));

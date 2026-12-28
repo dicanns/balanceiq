@@ -50,6 +50,7 @@ export const SYSTEM_SOURCE_LABELS = {
   supplier_bill:         { fr: 'Facture fournisseur',   en: 'Supplier bill' },
   supplier_bill_payment: { fr: 'Paiement fournisseur',  en: 'Supplier payment' },
   opening_adjustment:    { fr: "Ajustement d'ouverture", en: 'Opening adjustment' },
+  daily_close:           { fr: 'Fermeture de journée',  en: 'Daily close' },
   demo:                  { fr: 'Démonstration',         en: 'Demo' },
 };
 
@@ -78,6 +79,7 @@ const UNDO_FROM = {
   supplier_bill:         { fr: 'la facture fournisseur',      en: 'the bill' },
   bill_payment:          { fr: 'le paiement du fournisseur',  en: 'the bill payment' },
   supplier_bill_payment: { fr: 'le paiement du fournisseur',  en: 'the bill payment' },
+  daily_close:           { fr: 'la journée (la rouvrir)',     en: 'the day (reopen it)' },
   bank_tx:               { fr: 'la ligne bancaire',           en: 'the bank line' },
   bank_opening:          { fr: 'le compte bancaire',          en: 'the bank account' },
   cheque:                { fr: 'le chèque',                   en: 'the cheque' },

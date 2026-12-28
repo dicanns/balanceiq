@@ -1,6 +1,7 @@
 import { calcInvoiceOutstanding, documentTotals, documentDiscount } from '../utils/calculations.js';
 import YearEndTab from './YearEndTab.jsx';
 import { reversibleInJournal, MANUAL_SOURCE_LABELS, sourceLabel, sourceUndoHint } from '../utils/journalSources.mjs';
+import DailyCloseLedgerPanel from './DailyCloseLedgerPanel.jsx';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
@@ -86,6 +87,7 @@ const UI = {
     isGenerate:       'Générer',
     isRestricted:     'Ces postes sont ceux qu\'un vérificateur regarde en premier. La déduction et le CTI/RTI sur les repas et représentation sont limités à 50 % - validez avec votre comptable.',
     tabPeriods:       'Périodes',
+    tabCloses:        'Fermetures de journée',
     tabExport:        'Exporter',
     ledgerExport:     'Exporter le journal',
     ledgerExportDateFrom: 'Du',
@@ -211,6 +213,7 @@ const UI = {
     isGenerate:       'Generate',
     isRestricted:     'These are the lines a reviewer looks at first. The deduction and the input tax credit on meals and entertainment are limited to 50% - confirm with your accountant.',
     tabPeriods:       'Periods',
+    tabCloses:        'Daily closes',
     tabExport:        'Export',
     ledgerExport:     'Export journal',
     ledgerExportDateFrom: 'From',
@@ -1453,6 +1456,7 @@ export default function GrandLivreTab({ lang = 'fr', canUse }) {
           ['balance', t.tabBalance],
           ['results', t.tabResults],
           ['control', t.tabControl],
+          ['closes',  t.tabCloses],
           ['periods', t.tabPeriods],
           ['yearend', t.tabYearEnd],
           ['export',  t.tabExport],
@@ -1474,6 +1478,7 @@ export default function GrandLivreTab({ lang = 'fr', canUse }) {
       {subTab === 'balance'  && <TrialBalanceTab lang={lang} />}
       {subTab === 'results'  && <IncomeStatementTab lang={lang} />}
       {subTab === 'control'  && <ControlVarianceTab lang={lang} />}
+      {subTab === 'closes'   && <DailyCloseLedgerPanel lang={lang} />}
       {subTab === 'periods'  && <PeriodsTab lang={lang} />}
       {subTab === 'yearend'  && <YearEndTab lang={lang} errors={t.ledgerErrors} />}
       {subTab === 'export'   && <ExportTab lang={lang} canUse={canUse} />}

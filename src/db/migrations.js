@@ -11,6 +11,53 @@
 // Rules: never edit a migration that has shipped, never renumber, and add a new
 // table or column as a new migration at the end.
 
+// The accounts a daily close posts to: the key goes on the standard accounts and
+// the four new ones are added. Migration 55 runs it; database.js runs it again
+// when a key is missing, because a backup from before migration 55 restored row
+// by row brings back a chart with no keys. Adds only what is absent, so it can
+// run any number of times. Never change what it writes: it is a shipped migration.
+function ensureCloseAccounts(database) {
+  const keyed = (key) => database.prepare(`SELECT id FROM chart_of_accounts WHERE system_key=?`).get(key);
+  const numbered = (n) => database.prepare(`SELECT * FROM chart_of_accounts WHERE account_number=?`).get(n);
+
+  // Accounts of the standard chart: the key goes on the account that holds the
+  // number, when it is of the kind the standard account is. A number the owner
+  // gave to another kind of account gets no key, and a close that needs it is
+  // refused with a message rather than posted to the wrong place.
+  const standard = [
+    ['sales', '4000', 'revenue'], ['sales_returns', '4100', 'revenue'], ['gst_payable', '2100', 'liability'],
+    ['qst_payable', '2110', 'liability'], ['undeposited', '1050', 'asset'],
+  ];
+  for (const [key, number, type] of standard) {
+    if (keyed(key)) continue;
+    const row = numbered(number);
+    if (row && !row.system_key && row.type === type) {
+      database.prepare(`UPDATE chart_of_accounts SET system_key=? WHERE id=?`).run(key, row.id);
+    }
+  }
+
+  // New accounts. This text is the one customers' databases received: it is
+  // kept here, and src/utils/closePosting.mjs (CLOSE_ACCOUNTS) must agree with it.
+  const added = [
+    ['card_clearing',       '1060', 'Cartes à recevoir de la banque',      'Card receipts in transit',      'asset'],
+    ['delivery_receivable', '1070', 'Plateformes de livraison à recevoir', 'Delivery platforms receivable', 'asset'],
+    ['till_to_classify',    '1080', 'Mouvements de caisse à classer',      'Till movements to classify',    'asset'],
+    ['cash_over_short',     '6440', 'Écarts de caisse',                    'Cash over and short',           'expense'],
+  ];
+  for (const [key, preferred, fr, en, type] of added) {
+    if (keyed(key)) continue;
+    // A number the owner already uses for something else is left alone: the
+    // account takes the next free one.
+    let number = preferred;
+    while (numbered(number)) number = String(Number(number) + 1);
+    database.prepare(
+      `INSERT INTO chart_of_accounts
+         (account_number, name_fr, name_en, type, is_contra, is_simplified, tax_hint, is_system, system_key)
+       VALUES (?, ?, ?, ?, 0, 0, NULL, 1, ?)`
+    ).run(number, fr, en, type, key);
+  }
+}
+
 const MIGRATIONS = [
   {
     version: 1,
@@ -1772,6 +1819,54 @@ const MIGRATIONS = [
         END`).run();
     },
   },
+  {
+    version: 55,
+    // Additive: one empty column, an index and up to four accounts. Rows from an older backup fit as they are.
+    restoreSafe: true,
+    description: 'A closed day can be posted to the ledger. The accounts its entry uses are found by a key '
+      + '(system_key), not by a number the owner may have given to something else; four accounts are '
+      + 'added for the money in transit and the cash variance.',
+    up: (database) => {
+      const has = database.prepare(
+        `SELECT 1 FROM sqlite_master WHERE type='table' AND name='chart_of_accounts'`
+      ).get();
+      if (!has) return;
+      const cols = database.prepare(`PRAGMA table_info(chart_of_accounts)`).all().map(c => c.name);
+      if (!cols.includes('system_key')) {
+        database.prepare(`ALTER TABLE chart_of_accounts ADD COLUMN system_key TEXT`).run();
+      }
+      database.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_coa_system_key
+        ON chart_of_accounts(system_key) WHERE system_key IS NOT NULL`).run();
+
+      ensureCloseAccounts(database);
+    },
+  },
+  {
+    version: 56,
+    // Additive: one new, empty table. An older backup simply has no rows for it.
+    restoreSafe: true,
+    description: 'The history of the cloud backups this computer sent: when, how large, and whether each one '
+      + 'reached the cloud. No key, no code and no link is ever written here.',
+    up: (database) => {
+      database.prepare(`
+        CREATE TABLE IF NOT EXISTS cloud_backup_log (
+          id             INTEGER PRIMARY KEY AUTOINCREMENT,
+          started_at     TEXT NOT NULL,
+          finished_at    TEXT,
+          status         TEXT NOT NULL,
+          reason         TEXT,
+          error          TEXT,
+          backup_id      TEXT,
+          size_bytes     INTEGER,
+          sha256         TEXT,
+          content_sha256 TEXT,
+          files_sent     INTEGER NOT NULL DEFAULT 0,
+          files_failed   INTEGER NOT NULL DEFAULT 0
+        )
+      `).run();
+      database.prepare(`CREATE INDEX IF NOT EXISTS idx_cloud_backup_log_started ON cloud_backup_log(started_at)`).run();
+    },
+  },
 ];
 
 // kv_store keys that hold a whole list of documents, and the kind each one is
@@ -1852,4 +1947,4 @@ function runMigrations(database) {
   }
 }
 
-module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv };
+module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts };

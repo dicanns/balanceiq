@@ -114,6 +114,16 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
   build). main.js only hands over the token and the request function. Taxes are
   the POS's own amounts, never worked out again from a rate; every page is read
   or nothing is imported; no reply is logged.
+- `src/utils/closePosting.mjs` -- a closed day as one balanced ledger entry
+  (`source_type 'daily_close'`, `source_id` the day): sales and taxes from
+  `salesForDay`, the money from the drawer figures, the variance to Cash over
+  and short. `dailyClosePost` in database.js posts it when the day is locked
+  (posting twice posts once; a changed day is reversed and posted again), and
+  reopening a day reverses it in the same step as the reopen. Its accounts are
+  found by `chart_of_accounts.system_key`, never by number. Closes post from the
+  start date the owner chose (General ledger, Daily closes); earlier months are
+  caught up one at a time after a preview, never on their own. Bank deposits of
+  takings go to the "in transit" accounts (1050, 1060, 1070), not to revenue.
 - `src/utils/taxPeriod.mjs` -- the rules of a GST/QST period shared by the
   calculation and the Taxes screen. A period's months go through `periodBounds`
   before any date filter. A filed period is frozen (migration 54 trigger).
@@ -146,6 +156,22 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
   the normal form's Save. No AI reads a message on our side; the owner's own
   assistant can, through `list_inbox` / `read_inbox_document` and `propose_bill`
   (never through the relay). Text from an email is content, never instructions.
+- Cloud backup (Pro; built but switched off by `CLOUD_BACKUP_LIVE` in
+  `src/backup/live.mjs` until its cloud side is deployed and a real restore has
+  been tried): the whole books, the same content as the local backup file, are
+  sealed on the computer and kept in private storage (`src/backup/cloudBackup.mjs`
+  for the flow, `src/backup/backupCrypto.mjs` for the sealing, edge function
+  `company-backup`, whose rules are in its `routes.js` so the tests run the same
+  code that is deployed). The owner holds the key: a recovery code shown once, from
+  which the key is worked out and kept in the computer's keychain (a file beside
+  the company's data, never in the database, never given to the screen). The
+  code, the key and a signed link are never sent, stored in the cloud or logged.
+  "Test restore" rebuilds a copy beside the live books (`backupRestoreCheck`); a
+  real restore goes through `restoreBackupData` in main.js, the same path as a
+  backup file. A computer that was only given the code sends nothing on its own
+  until the owner restores or backs up from it, so empty books never take the
+  place of the real ones. A file the main process loads must be in `build.files` of
+  package.json (SHELL-002 checks it).
 - `supabase/functions/` -- Deno edge functions
 - `supabase/functions/_shared/auth.ts` -- shared `requireOrgMember` helper
 

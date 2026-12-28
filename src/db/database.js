@@ -17,10 +17,15 @@ const { WRITTEN_OFF, isCashPayment } = require('../utils/invoiceStatus.mjs');
 const { CHEQUE_ISSUED, CHEQUE_RECEIVED, chequeNumberFromDescription, normalizeChequeNumber } = require('../utils/chequeNumber.mjs');
 
 // The document table helpers live with the migration chain so the migration and the store share them.
-const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv } = require('./migrations.js');
+const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts } = require('./migrations.js');
 // One calculation of a day's sales, shared with every screen (and its tax rates).
 const { salesForDay, GST_RATE, QST_RATE } = require('../utils/daySales.mjs');
 const { periodBounds, periodsOverlap, savedFiguresFrom, changeSinceSaved, doubleCountRisk } = require('../utils/taxPeriod.mjs');
+// A closed day as one ledger entry: the figures and the lines.
+const {
+  CLOSE_SOURCE, CLOSE_ACCOUNTS, CLOSE_CLEARING_KEYS, CLOSE_MEMOS, closeFigures, closeEntryLines, netByAccount, sameNet, closeDescription,
+} = require('../utils/closePosting.mjs');
+const { shiftBefore } = require('../utils/shiftOrder.mjs');
 
 let db;
 // The folder holding this company's database. The main process sets it before the
@@ -4166,6 +4171,339 @@ function registerSalesNear(dateStr, _db) {
   return out;
 }
 
+// ── The daily close in the ledger ────────────────────────────────────────────
+// A closed day is posted as one balanced entry (source_type 'daily_close',
+// source_id the day). The rules of the entry are in src/utils/closePosting.mjs.
+// Nothing here throws at the screen: a refusal comes back as { ok:false, error }.
+
+// The day from which closes are posted. Unset: not started yet. A company whose
+// very first day is being closed starts there on its own (dailyClosePost); one
+// that already has days decides when (General ledger, Daily closes), so past
+// sales that reached the ledger another way are not counted twice.
+const LEDGER_SALES_START_KEY = 'balanceiq-ledger-sales-start';
+const CLOSED_DAYS_KEY = 'balanceiq-closed-days';
+const CASHIER_ROSTER_KEY = 'dicann-roster';
+const LIVE_DATA_KEY = 'dicann-v7';
+const _isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+// Today on this computer's clock, as a day key.
+const _localDayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+function _kvJson(db, key, fallback) {
+  try {
+    const r = db.prepare(`SELECT value FROM kv_store WHERE key=?`).get(key);
+    return r?.value ? JSON.parse(r.value) : fallback;
+  } catch (_) { return fallback; }
+}
+
+function ledgerSalesStartGet(_db) {
+  const v = _kvJson(_db || getDb(), LEDGER_SALES_START_KEY, null);
+  return _isDay(v) ? v : null;
+}
+
+// date: 'YYYY-MM-DD' to start (or move the start), null to stop posting closes.
+// Stopping posts nothing new; entries already in the ledger stay.
+function ledgerSalesStartSet(date, _db) {
+  const db = _db || getDb();
+  if (date == null || date === '') {
+    db.prepare(`DELETE FROM kv_store WHERE key=?`).run(LEDGER_SALES_START_KEY);
+    return { ok: true, start: null };
+  }
+  if (!_isDay(date)) return { ok: false, error: 'invalid_date' };
+  db.prepare(`INSERT INTO kv_store (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
+    .run(LEDGER_SALES_START_KEY, JSON.stringify(date));
+  return { ok: true, start: date };
+}
+
+// The accounts of a close entry, by key. An account the chart no longer has
+// (or an archived one) is reported, never replaced by a guess.
+function _closeAccounts(db) {
+  const keys = Object.keys(CLOSE_ACCOUNTS);
+  const rows = () => keys.map((key) => db.prepare(`SELECT * FROM chart_of_accounts WHERE system_key=?`).get(key));
+  let found = rows();
+  // A chart restored from a backup older than the keys has none: put them back.
+  if (found.some((r) => !r)) {
+    try { ensureCloseAccounts(db); found = rows(); } catch (_) {}
+  }
+  const out = {};
+  keys.forEach((key, i) => { if (found[i] && !found[i].is_archived) out[key] = found[i]; });
+  return out;
+}
+
+function _dateInClosedPeriod(db, dateKey) {
+  try {
+    return !!db.prepare(
+      `SELECT 1 FROM accounting_periods WHERE status='closed' AND start_date <= ? AND end_date >= ? LIMIT 1`
+    ).get(dateKey, dateKey);
+  } catch (_) { return false; }
+}
+
+// What the entry of a day is built from, read from the books themselves: the
+// day as stored, the store's drawer-check mode, the drops to the safe and the
+// float each shift opened with (the one the close screen used).
+function _closeInputs(db, dateKey, liveData) {
+  const day = (liveData || _kvJson(db, LIVE_DATA_KEY, {}))[dateKey] || null;
+  let advanced = false;
+  try { advanced = !!closePolicyGet(null, db).tender_mode_enabled; } catch (_) {}
+  // Drops to the safe, by the name they were made under. The close screen gives
+  // a register the drops made under its cashier's name; the entry does the same,
+  // so the variance booked is the one the screen showed.
+  const dropsBy = {};
+  let dropsTotal = 0;
+  const cashierName = {};
+  if (advanced) {
+    try {
+      for (const d of db.prepare(`SELECT amount_cents, dropped_by FROM safe_drop_events WHERE date_key=?`).all(dateKey)) {
+        dropsBy[d.dropped_by] = (dropsBy[d.dropped_by] || 0) + (d.amount_cents || 0);
+        dropsTotal += d.amount_cents || 0;
+      }
+    } catch (_) {}
+    for (const r of _kvJson(db, CASHIER_ROSTER_KEY, []) || []) {
+      if (r && r.id != null && r.name) cashierName[r.id] = r.name;
+    }
+  }
+  const dropCentsFor = ({ cash }) => {
+    const name = cash && cash.cashierId != null ? cashierName[cash.cashierId] : null;
+    return name ? (dropsBy[name] || 0) : 0;
+  };
+  const carried = {};
+  try {
+    for (const s of db.prepare(`SELECT shift_key, carry_forward_float_cents FROM close_sessions WHERE date_key=? ORDER BY created_at ASC`).all(dateKey)) {
+      if (s.shift_key) carried[s.shift_key] = s.carry_forward_float_cents || 0;
+    }
+  } catch (_) {}
+  const floatCentsFor = ({ shiftKey, cash }) => {
+    // The float the close screen used, kept on the register when the shift was
+    // closed (it can be one the operator typed over the carried amount).
+    const kept = Number(cash?.opening_float_cents);
+    if (cash?.opening_float_cents != null && Number.isFinite(kept) && kept > 0) return Math.round(kept);
+    const fromShiftBefore = shiftKey ? (carried[shiftBefore(shiftKey)] || 0) : 0;
+    if (fromShiftBefore > 0) return fromShiftBefore;
+    const typed = Number(cash?.float);
+    return Number.isFinite(typed) ? Math.round(typed * 100) : 0;
+  };
+  return { day, advanced, dropsTotal, dropCentsFor, floatCentsFor };
+}
+
+// True when no other day of the books has sales: the day is the company's first.
+// A day typed in before days that already exist does not count as a first day.
+function _noOtherSales(db, dateKey, liveData) {
+  const data = liveData || _kvJson(db, LIVE_DATA_KEY, {});
+  return !Object.keys(data || {}).some((k) => _isDay(k) && k !== dateKey && salesForDay(data[k]).source);
+}
+
+// What a day would post, and where it stands against the ledger:
+//   state  'nothing'  no figures and no entry
+//          'to_post'  figures, no entry yet
+//          'posted'   the entry says what the day says
+//          'changed'  the day was changed since its entry was posted
+// `blocked` is 'taxes_blank' when a register has POS sales and a tax field left
+// blank: the day is not posted until the taxes are typed. `dropsUnassigned` is
+// the drops to the safe that no register's cashier made: they are in no entry.
+function dailyClosePreview(dateKey, _db, { lang = 'fr', liveData = null } = {}) {
+  const db = _db || getDb();
+  if (!_isDay(dateKey)) return { ok: false, error: 'invalid_date' };
+  const { day, advanced, dropsTotal, dropCentsFor, floatCentsFor } = _closeInputs(db, dateKey, liveData);
+  const figures = closeFigures(day, { advanced, dropCentsFor, floatCentsFor });
+  const accounts = _closeAccounts(db);
+  const missing = [];
+  const lines = closeEntryLines(figures).map((l) => {
+    const acc = accounts[l.key];
+    if (!acc && !missing.includes(l.key)) missing.push(l.key);
+    const memo = l.memo ? (CLOSE_MEMOS[l.memo]?.[lang === 'en' ? 'en' : 'fr'] || null) : null;
+    return {
+      key: l.key, account_id: acc?.id ?? null, account_number: acc?.account_number ?? CLOSE_ACCOUNTS[l.key].number,
+      name_fr: acc?.name_fr ?? null, name_en: acc?.name_en ?? null,
+      debit_cents: l.cents > 0 ? l.cents : 0, credit_cents: l.cents < 0 ? -l.cents : 0, memo,
+    };
+  });
+  const existing = glFindEntryBySource(CLOSE_SOURCE, dateKey, db);
+  let state = lines.length ? 'to_post' : 'nothing';
+  if (existing) {
+    const inLedger = netByAccount(
+      db.prepare(`SELECT account_id, debit_cents, credit_cents FROM journal_lines WHERE entry_id=?`).all(existing.id),
+      (l) => l.account_id, (l) => l.debit_cents - l.credit_cents);
+    const wanted = netByAccount(lines, (l) => l.account_id, (l) => l.debit_cents - l.credit_cents);
+    state = existing.status === 'posted' && missing.length === 0 && sameNet(inLedger, wanted) ? 'posted' : 'changed';
+  }
+  return {
+    ok: true, date: dateKey, state, figures, lines,
+    entryId: existing?.id ?? null, entryNumber: existing?.entry_number ?? null,
+    missing: missing.map((k) => CLOSE_ACCOUNTS[k].number),
+    periodClosed: _dateInClosedPeriod(db, dateKey),
+    blocked: figures.taxBlank ? 'taxes_blank' : null,
+    dropsUnassigned: advanced ? Math.max(0, dropsTotal - figures.drops) : 0,
+  };
+}
+
+// Post a day, or bring its entry up to date. Posting twice posts once; a day
+// that changed has its entry reversed and a new one posted, so the Journal
+// keeps the original, its reversal and the new entry.
+//   force  post even before the start date (the month-by-month catch-up)
+function dailyClosePost(dateKey, _db, { lang = 'fr', force = false, reason = null, liveData = null } = {}) {
+  const db = _db || getDb();
+  if (!_isDay(dateKey)) return { ok: false, error: 'invalid_date' };
+  const p = dailyClosePreview(dateKey, db, { lang, liveData });
+  if (!p.entryId && !force) {
+    let start = ledgerSalesStartGet(db);
+    if (!start && p.state === 'to_post' && _noOtherSales(db, dateKey, liveData)) {
+      start = ledgerSalesStartSet(dateKey, db).start;
+    }
+    if (!start || dateKey < start) return { ok: true, date: dateKey, skipped: 'not_started' };
+  }
+  if (p.state === 'nothing') return { ok: true, date: dateKey, skipped: 'nothing' };
+  if (p.state === 'posted') return { ok: true, date: dateKey, unchanged: true, entryNumber: p.entryNumber };
+  if (p.blocked) return { ok: false, date: dateKey, error: 'ERR_CLOSE_TAXES_BLANK' };
+  if (p.periodClosed) return { ok: false, date: dateKey, error: 'ERR_PERIOD_CLOSED_POST' };
+  if (p.missing.length) {
+    return { ok: false, date: dateKey, error: 'ERR_CLOSE_ACCOUNT_MISSING', detail: `ERR_CLOSE_ACCOUNT_MISSING: ${p.missing.join(', ')}` };
+  }
+  try {
+    return db.transaction(() => {
+      let replaced = null;
+      if (p.entryId) {
+        const old = db.prepare(`SELECT * FROM journal_entries WHERE id=?`).get(p.entryId);
+        if (old.status === 'draft') glDeleteDraft(old.id, db);
+        else { glReverseEntry(old.id, reason || (lang === 'en' ? 'Day changed' : 'Journée modifiée'), db); replaced = old.entry_number; }
+      }
+      if (!p.lines.length) return { ok: true, date: dateKey, reversed: true, replaced };
+      const { entryId, entryNumber } = glDraftEntry({
+        entry_date: dateKey, description: closeDescription(dateKey, lang), source_type: CLOSE_SOURCE, source_id: dateKey,
+        lines: p.lines.map((l) => ({ account_id: l.account_id, debit_cents: l.debit_cents, credit_cents: l.credit_cents, memo: l.memo })),
+      }, db);
+      glPostEntry(entryId, db);
+      return { ok: true, date: dateKey, entryId, entryNumber, replaced };
+    })();
+  } catch (err) {
+    return { ok: false, date: dateKey, error: String(err?.message ?? err) };
+  }
+}
+
+// Take a day back out of the ledger (the day is reopened). Nothing posted: fine.
+function dailyCloseUnpost(dateKey, reason, _db) {
+  const db = _db || getDb();
+  if (!_isDay(dateKey)) return { ok: false, error: 'invalid_date' };
+  const existing = glFindEntryBySource(CLOSE_SOURCE, dateKey, db);
+  if (!existing) return { ok: true, date: dateKey, reversed: false };
+  try {
+    if (existing.status === 'draft') { glDeleteDraft(existing.id, db); return { ok: true, date: dateKey, reversed: false }; }
+    const { reversalNumber } = glReverseEntry(existing.id, reason || null, db);
+    return { ok: true, date: dateKey, reversed: true, entryNumber: existing.entry_number, reversalNumber };
+  } catch (err) {
+    return { ok: false, date: dateKey, error: String(err?.message ?? err) };
+  }
+}
+
+// Where one day stands, for the Daily tab.
+function dailyCloseStatus(dateKey, _db) {
+  const db = _db || getDb();
+  if (!_isDay(dateKey)) return { ok: false, error: 'invalid_date' };
+  const start = ledgerSalesStartGet(db);
+  const p = dailyClosePreview(dateKey, db);
+  return {
+    ok: true, date: dateKey, start, on: !!start && dateKey >= start,
+    state: p.state, entryNumber: p.entryNumber, periodClosed: p.periodClosed, blocked: p.blocked,
+  };
+}
+
+// Bank deposits of a period already booked as sales: with the closes posted
+// too, the same sales would be in the ledger twice.
+function _bankDepositsBookedAsSales(db, from, to) {
+  try {
+    return db.prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(bt.amount), 0) AS total
+       FROM bank_transactions bt JOIN chart_of_accounts ca ON ca.id = bt.coa_account_id
+       WHERE bt.transaction_date >= ? AND bt.transaction_date <= ? AND bt.amount > 0
+         AND COALESCE(bt.is_transfer, 0) = 0 AND (bt.matched_entity_type IS NULL OR bt.matched_entity_type = '')
+         AND ca.type IN (${SALES_ACCOUNT_TYPES.map(() => '?').join(',')})`
+    ).get(from, to, ...SALES_ACCOUNT_TYPES) || { n: 0, total: 0 };
+  } catch (_) { return { n: 0, total: 0 }; }
+}
+
+// A month of days against the ledger, for the catch-up screen: every day up to
+// yesterday that has figures, with what it would post and where it stands.
+function dailyCloseMonth(month, _db, { today = null } = {}) {
+  const db = _db || getDb();
+  if (!/^\d{4}-\d{2}$/.test(String(month || ''))) return { ok: false, error: 'invalid_month' };
+  const { start: from, end: to } = periodBounds(month, month);
+  const liveData = _kvJson(db, LIVE_DATA_KEY, {});
+  const locked = _kvJson(db, CLOSED_DAYS_KEY, {}) || {};
+  const todayKey = _isDay(today) ? today : _localDayKey(new Date());
+  const days = [];
+  const totals = { gross: 0, returns: 0, gst: 0, qst: 0, cards: 0, cash: 0, deliveries: 0, overShort: 0 };
+  const counts = { to_post: 0, posted: 0, changed: 0, notClosed: 0, periodClosed: 0, uncounted: 0, taxesBlank: 0, dropsUnassigned: 0 };
+  for (const key of Object.keys(liveData || {}).filter((k) => _isDay(k) && k >= from && k <= to && k < todayKey).sort()) {
+    const p = dailyClosePreview(key, db, { liveData });
+    if (p.state === 'nothing') continue;
+    const f = p.figures;
+    const row = {
+      date: key, state: p.state, entryNumber: p.entryNumber, closed: !!locked[key], periodClosed: p.periodClosed,
+      blocked: p.state === 'posted' ? null : p.blocked, dropsUnassigned: p.dropsUnassigned,
+      uncounted: f.uncounted, gross: f.gross, returns: f.discounts + f.refunds, gst: f.gst, qst: f.qst,
+      cards: f.cards, cash: f.cash, deliveries: f.deliveries, overShort: f.overShort,
+    };
+    days.push(row);
+    counts[p.state] += 1;
+    if (!row.closed) counts.notClosed += 1;
+    if (row.periodClosed && p.state !== 'posted') counts.periodClosed += 1;
+    if (row.uncounted) counts.uncounted += 1;
+    if (row.blocked) counts.taxesBlank += 1;
+    if (row.dropsUnassigned) counts.dropsUnassigned += 1;
+    for (const k of Object.keys(totals)) totals[k] += row[k];
+  }
+  const bank = _bankDepositsBookedAsSales(db, from, to);
+  return {
+    ok: true, month, start: ledgerSalesStartGet(db), days, totals, counts,
+    bankSalesCount: bank.n || 0, bankSalesTotal: bank.total || 0,
+    missing: Object.keys(CLOSE_ACCOUNTS).filter((k) => !_closeAccounts(db)[k]).map((k) => CLOSE_ACCOUNTS[k].number),
+  };
+}
+
+// Post every day of the month that is not in step with the ledger. Asked for by
+// the owner after the preview above; never run on its own.
+function dailyClosePostMonth(month, _db, { lang = 'fr', today = null } = {}) {
+  const db = _db || getDb();
+  const m = dailyCloseMonth(month, db, { today });
+  if (!m.ok) return m;
+  const liveData = _kvJson(db, LIVE_DATA_KEY, {});
+  const out = { ok: true, month, posted: 0, updated: 0, unchanged: 0, blocked: 0, refused: [] };
+  for (const d of m.days) {
+    if (d.state === 'posted') { out.unchanged += 1; continue; }
+    // Shown in the preview as a day to complete first: left as it is, not a refusal.
+    if (d.blocked) { out.blocked += 1; continue; }
+    const r = dailyClosePost(d.date, db, { lang, force: true, liveData });
+    if (r.ok === false) out.refused.push({ date: d.date, error: r.error });
+    else if (r.replaced || r.reversed) out.updated += 1;
+    else if (r.entryNumber) out.posted += 1;
+  }
+  if (out.refused.length) { out.ok = false; out.error = out.refused[0].error; out.detail = `${out.refused[0].date}: ${out.refused[0].error}`; }
+  return out;
+}
+
+// The accounts a deposit of the day's takings is matched to, and the closes of
+// the days before it that are in the ledger. For the Bank screen.
+function dailyCloseDepositHint(dateStr, _db) {
+  const db = _db || getDb();
+  const out = { days: 0, from: null, to: null, accounts: [] };
+  if (!_isDay(dateStr)) return out;
+  const end = new Date(`${dateStr}T12:00:00Z`);
+  const from = new Date(end.getTime() - DEPOSIT_LOOKBACK_DAYS * 86400000).toISOString().slice(0, 10);
+  try {
+    const rows = db.prepare(
+      `SELECT source_id FROM journal_entries
+       WHERE source_type=? AND status='posted' AND entry_date >= ? AND entry_date <= ? ORDER BY entry_date ASC`
+    ).all(CLOSE_SOURCE, from, dateStr);
+    out.days = rows.length;
+    if (rows.length) { out.from = rows[0].source_id; out.to = rows[rows.length - 1].source_id; }
+  } catch (_) { return out; }
+  if (out.days > 0) {
+    const accounts = _closeAccounts(db);
+    out.accounts = CLOSE_CLEARING_KEYS.filter((k) => accounts[k]).map((k) => ({
+      key: k, id: accounts[k].id, account_number: accounts[k].account_number, name_fr: accounts[k].name_fr, name_en: accounts[k].name_en,
+    }));
+  }
+  return out;
+}
+
 function taxSuspenseList(opts = {}) {
   const { dateFrom, dateTo } = opts;
   let where = `coa_account_id IS NOT NULL AND tax_claimable = 0 AND match_status IN ('manual','suggested')`;
@@ -6698,6 +7036,80 @@ function restoreAllTablesFromBackup(data, _expectedSchemaVersion, _db) {
   return { ok: true, upgradedFrom: backupVersion < currentVersion ? backupVersion : null };
 }
 
+// "Test restore": a backup is rebuilt in a scratch database that has today's
+// structure, through the same restore as the real one (so it must balance and
+// hold no orphan), and what it holds is counted. The live books are only read.
+function backupRestoreCheck(data, _db) {
+  const db = _db || getDb();
+  const scratch = new Database(':memory:');
+  try {
+    for (const obj of _schemaForBackup(db)) scratch.exec(obj.sql);
+    scratch.pragma(`user_version = ${db.pragma('user_version', { simple: true })}`);
+    const res = restoreAllTablesFromBackup(data, undefined, scratch);
+    const names = _backupTableNames(scratch);
+    let rows = 0;
+    for (const t of names) rows += scratch.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get().n;
+    const has = (t) => names.includes(t);
+    const ledger = has('journal_entries') && has('journal_lines')
+      ? scratch.prepare(
+        `SELECT COUNT(DISTINCT je.id) AS entries, COALESCE(SUM(jl.debit_cents), 0) AS debit, COALESCE(SUM(jl.credit_cents), 0) AS credit
+           FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id WHERE je.status IN ('posted', 'reversed')`).get()
+      : { entries: 0, debit: 0, credit: 0 };
+    return {
+      ok: true, tables: names.length, rows,
+      entries: ledger.entries, debitCents: ledger.debit, creditCents: ledger.credit, balanced: ledger.debit === ledger.credit,
+      documents: has('source_documents') ? scratch.prepare(`SELECT COUNT(*) AS n FROM source_documents`).get().n : 0,
+      upgradedFrom: res.upgradedFrom, createdAt: data?.createdAt || null, company: data?.company?.name || null,
+    };
+  } finally {
+    scratch.close();
+  }
+}
+
+// The history of the cloud backups sent from this computer. Never a key, a
+// recovery code or a link: only when, how large and how it ended.
+const CLOUD_BACKUP_LOG_KEEP = 200;
+function cloudBackupLogAdd(entry, _db) {
+  const db = _db || getDb();
+  const e = entry || {};
+  const text = (v, max) => (v == null ? null : String(v).slice(0, max));
+  const whole = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
+  const { lastInsertRowid } = db.prepare(
+    `INSERT INTO cloud_backup_log (started_at, finished_at, status, reason, error, backup_id, size_bytes, sha256, content_sha256, files_sent, files_failed)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    text(e.startedAt, 40) || new Date().toISOString(), text(e.finishedAt, 40),
+    ['ok', 'partial', 'failed'].includes(e.status) ? e.status : 'failed',
+    text(e.reason, 20), text(e.error, 60), text(e.backupId, 64), whole(e.sizeBytes), text(e.sha256, 64), text(e.contentSha256, 64),
+    whole(e.filesSent) || 0, whole(e.filesFailed) || 0);
+  db.prepare(`DELETE FROM cloud_backup_log WHERE id <= ?`).run(Number(lastInsertRowid) - CLOUD_BACKUP_LOG_KEEP);
+  return { ok: true, id: Number(lastInsertRowid) };
+}
+
+function cloudBackupLogList(limit, _db) {
+  const db = _db || getDb();
+  const n = Math.min(Math.max(Number(limit) || 20, 1), CLOUD_BACKUP_LOG_KEEP);
+  return db.prepare(
+    `SELECT id, started_at, finished_at, status, reason, error, size_bytes, files_sent, files_failed
+       FROM cloud_backup_log ORDER BY id DESC LIMIT ?`).all(n);
+}
+
+// The last backup this computer sent that reached the cloud.
+function cloudBackupLastGood(_db) {
+  const db = _db || getDb();
+  const r = db.prepare(
+    `SELECT finished_at, content_sha256 FROM cloud_backup_log WHERE status IN ('ok', 'partial') ORDER BY id DESC LIMIT 1`).get();
+  return r ? { finishedAt: r.finished_at, contentSha256: r.content_sha256 } : null;
+}
+
+// The documents of the vault: what a cloud backup sends once each.
+function vaultDocumentsForBackup(_db) {
+  const db = _db || getDb();
+  return db.prepare(
+    `SELECT sha256, MAX(size_bytes) AS size, MIN(file_path) AS relPath FROM source_documents
+      WHERE sha256 IS NOT NULL AND file_path IS NOT NULL GROUP BY sha256`).all();
+}
+
 // A copy of the whole database file, consistent even while the app is open
 // (VACUUM INTO writes a fresh, compacted file from one read transaction).
 function backupDatabaseFile(destPath, _db) {
@@ -6856,14 +7268,23 @@ function closeSessionTransition({ id, to, actor_name, actor_role, approval_metho
   if (to === 'approved')  { updates.approved_by = actor_name; updates.approved_at = now; }
   if (to === 'reopened')  { updates.reopened_by = actor_name; updates.reopened_at = now; updates.reopen_reason = reason; }
   const setClauses = Object.keys(updates).map(k => `${k} = @${k}`).join(', ');
-  db.prepare(`UPDATE close_sessions SET ${setClauses} WHERE id = @id`).run({ ...updates, id });
-  if (actor_name) {
-    db.prepare(`INSERT INTO close_approvals
-      (close_session_id, stage, actor_name, actor_role, approval_method, reason, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, to, actor_name, actor_role ?? null, approval_method ?? null, reason ?? null, now);
-  }
-  return db.prepare('SELECT * FROM close_sessions WHERE id = ?').get(id);
+  // Reopening a day takes its entry back out of the ledger in the same step. If
+  // the ledger refuses (the month is closed), the day stays closed: a reopened
+  // day whose sales were still in the books could be changed unseen.
+  return db.transaction(() => {
+    db.prepare(`UPDATE close_sessions SET ${setClauses} WHERE id = @id`).run({ ...updates, id });
+    if (actor_name) {
+      db.prepare(`INSERT INTO close_approvals
+        (close_session_id, stage, actor_name, actor_role, approval_method, reason, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(id, to, actor_name, actor_role ?? null, approval_method ?? null, reason ?? null, now);
+    }
+    if (to === 'reopened' && session.date_key) {
+      const res = dailyCloseUnpost(session.date_key, reason, db);
+      if (res.ok === false) throw new Error(res.error);
+    }
+    return db.prepare('SELECT * FROM close_sessions WHERE id = ?').get(id);
+  })();
 }
 
 function closeApprovalCreate({ close_session_id, stage, actor_name, actor_role, approval_method, reason } = {}, _db) {
@@ -7478,6 +7899,7 @@ module.exports = {
   storageGet, storageSet, storageGetAll, storageGetByPrefix,
   DOCUMENT_KINDS, withTransaction, documentsListReconciled, documentsList, documentsSaveChanges, documentsReplaceAll, booksCheck,
   getAllTablesForBackup, restoreAllTablesFromBackup, backupDatabaseFile, backupRestoreVerdict,
+  backupRestoreCheck, cloudBackupLogAdd, cloudBackupLogList, cloudBackupLastGood, vaultDocumentsForBackup,
   syncQueuePush, syncQueuePeek, syncQueueDelete, syncQueueIncrementAttempts, syncQueueLength,
   auditInsert, auditQuery, getDeviceId,
   snapshotSave, snapshotGetByDate, snapshotGetLatest, snapshotListDates,
@@ -7528,6 +7950,8 @@ module.exports = {
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
   taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
+  ledgerSalesStartGet, ledgerSalesStartSet, dailyClosePreview, dailyClosePost, dailyCloseUnpost, dailyCloseStatus,
+  dailyCloseMonth, dailyClosePostMonth, dailyCloseDepositHint,
   invoiceBadDebtWriteOff, invoiceBadDebtRecover,
   chequeList, chequeRecord, chequeVoid, chequeLink, chequeRemoveInvoicePayment, bankMonthlySummary, chequeCandidatesForTx, chequeAutoMatch, chequeOutstandingSummary,
   taxSuspenseList, taxSuspenseClassifyAsCashExpense, taxSuspenseReverseCategorization,
