@@ -46,6 +46,7 @@ import { buildFlashReportHTML } from "./services/flashReport.js";
 import { downloadWorkbook } from "./utils/spreadsheet.js";
 import { walkCashDays } from "./utils/cashCarry.mjs";
 import { registerCashBreakdown, cardTipsOf } from "./utils/registerCash.mjs";
+import { salesForDayDollars, registersOfDay, monthsChangedByCorrection } from "./utils/daySales.mjs";
 import { csvCell, csvRow } from "./utils/csvCell.mjs";
 import { parseCsvLines, looksLikeHeader, normalizeStatementDate, detectNumericDateOrder, parseStatementAmount } from "./utils/importParse.mjs";
 import { logCreate, logUpdate, logVoid, logCorrection, isFinancialField, promptCorrectionReason } from "./services/auditLogger.js";
@@ -1196,6 +1197,11 @@ function MonthlyPL({computeDay,suppliers,liveData,platforms,expenseItems,glAccou
     window.api.storage.set(`dicann-pl-${month}`,JSON.stringify({})).catch(saveFailed(`dicann-pl-${month}`));
   };
 
+  // Switched off: the file lists the month's sales as credits and its expenses as
+  // debits with nothing on the other side, so its debits and credits do not match
+  // and an accounting program should refuse it. The ledger's own export is the
+  // one that balances. Back on once this export is built on the ledger.
+  const PL_ACCOUNTING_EXPORT_LIVE=false;
   const exportPLAcomba=(fmt)=>{
     if(!canUse("excelExport"))return;
     const GL={...DEFAULT_GL_ACCOUNTS,...(glAccounts||{})};
@@ -1280,9 +1286,9 @@ function MonthlyPL({computeDay,suppliers,liveData,platforms,expenseItems,glAccou
  return(<div style={{marginTop:10,padding:"10px 12px",borderRadius:8,border:"1px solid rgba(56,189,248,0.15)",background:"rgba(56,189,248,0.04)"}}><div style={{fontSize:11,fontWeight:700,color:'#38bdf8',marginBottom:8}}>{T.payrollRemitTitle}</div><div style={{display:"flex",flexDirection:"column",gap:3}}><RR label={T.payrollGross} value={labC} accent="#38bdf8"/><RR label={`${T.payrollEmpCharges} (${empRate.toFixed(1)}%)`} value={empAmt} accent="#a78bfa"/><RR label={`${T.payrollEeDeduct} (${eeRate.toFixed(1)}%)`} value={eeAmt} accent="#a78bfa"/><div style={{borderTop:"1px solid rgba(56,189,248,0.15)",marginTop:4,paddingTop:4}}><RR label={T.payrollTotalRemit} value={totalRemit} accent="#f59e0b"bold/><RR label={T.payrollTotalCost} value={totalCost} accent="#38bdf8"bold/></div></div><div style={{fontSize:9.5,color:t.textDim,marginTop:8,fontStyle:"italic"}}>{T.payrollDisclaimer}</div></div>);
  })()}</Sec>{deliveryStats.length>0&&delGrandV>0&&(<Sec title={T.plDeliveries} color="249,115,22"><div style={{fontSize:10,color:t.textMuted,marginBottom:6,fontStyle:"italic"}}>{T.plDeliveryInfo}</div>{deliveryStats.filter(p=>p.totalVentes>0||p.totalDepots>0).map(p=>(<div key={p.id} style={{marginBottom:5,paddingBottom:5,borderBottom:`1px solid ${t.divider}`}}><div style={{fontSize:11,fontWeight:700,color:t.text,marginBottom:2}}>{p.emoji} {p.name}</div><RR label={T.plRevenue} value={p.totalVentes}/><RR label="Dépôts reçus"value={p.totalDepots}/>{p.totalVentes>0&&p.totalDepots>0&&<RR label={T.plCommission} value={p.commission} accent="#f97316"/>}
  {p.totalVentes>0&&<RR label={T.plCommissionPct} value={`${p.commPct.toFixed(1)}%`} unit=""accent="#f97316"/>}</div>))}
- {deliveryStats.filter(p=>p.totalVentes>0).length>1&&(<div style={{paddingTop:4,borderTop:`1px solid rgba(249,115,22,0.15)`}}><RR label={T.plTotalPlatSales} value={delGrandV} bold/><RR label={T.plTotalCommission} value={delGrandComm} accent="#f97316"bold/>{delGrandV>0&&<RR label={T.plCommissionPct} value={`${delGrandPct.toFixed(1)}%`} unit=""accent="#f97316"/>}</div>)}</Sec>)}<div style={{background:np>=0?t.reconBalBg:t.reconErrBg,border:`1px solid ${np>=0?t.reconBalBorder:t.reconErrBorder}`,borderRadius:10,padding:14}}><div style={{fontSize:11,color:t.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:0.8,marginBottom:8}}>{T.plResult} - {T.months[m-1]} {y}</div><RR label={T.plRevenue} value={revenue} accent="#22c55e"bold/><RR label={T.plSubtractFP} value={fpT} accent="#f97316"/><div style={{paddingTop:4,borderTop:`1px solid ${t.dividerMid}`}}><RR label={T.plGrossProfit} value={gp} bold/></div><RR label={T.plSubtractLabour} value={labC} accent="#38bdf8"/><RR label={T.plSubtractExp} value={expT} accent="#818cf8"/><div style={{paddingTop:6,marginTop:4,borderTop:`2px solid ${t.dividerStrong}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}><span style={{fontSize:14,fontWeight:700,color:np>=0?"#16a34a":"#dc2626"}}>{np>=0?T.plNetProfit:T.plNetLoss}</span><div style={{textAlign:"right"}}><span style={{fontSize:22,fontWeight:700,color:np>=0?"#16a34a":"#dc2626",fontFamily:"'Satoshi',-apple-system,BlinkMacSystemFont,sans-serif",fontVariantNumeric:"tabular-nums"}}>{fmt(Math.abs(np))}</span>{revenue>0&&<div style={{fontSize:11,color:np>=0?"#16a34a":"#dc2626"}}>{npP.toFixed(1)}%</div>}</div></div></div><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><button onClick={handleSave} style={{padding:"9px 20px",borderRadius:7,border:"none",cursor:"pointer",fontWeight:700,fontSize:13,background:"linear-gradient(135deg,#f97316,#ea580c)",color:"#fff"}}>{T.plSaveAndPrint}</button><button onClick={handleEmail} style={{padding:"9px 16px",borderRadius:7,border:"1px solid rgba(34,197,94,0.2)",background:"rgba(34,197,94,0.08)",color:"#16a34a",cursor:"pointer",fontWeight:600,fontSize:12}}>{T.plSendEmailBtn(apiConfig?.reportEmail||"")}</button>{canUse("excelExport")
+ {deliveryStats.filter(p=>p.totalVentes>0).length>1&&(<div style={{paddingTop:4,borderTop:`1px solid rgba(249,115,22,0.15)`}}><RR label={T.plTotalPlatSales} value={delGrandV} bold/><RR label={T.plTotalCommission} value={delGrandComm} accent="#f97316"bold/>{delGrandV>0&&<RR label={T.plCommissionPct} value={`${delGrandPct.toFixed(1)}%`} unit=""accent="#f97316"/>}</div>)}</Sec>)}<div style={{background:np>=0?t.reconBalBg:t.reconErrBg,border:`1px solid ${np>=0?t.reconBalBorder:t.reconErrBorder}`,borderRadius:10,padding:14}}><div style={{fontSize:11,color:t.textSub,fontWeight:700,textTransform:"uppercase",letterSpacing:0.8,marginBottom:8}}>{T.plResult} - {T.months[m-1]} {y}</div><RR label={T.plRevenue} value={revenue} accent="#22c55e"bold/><RR label={T.plSubtractFP} value={fpT} accent="#f97316"/><div style={{paddingTop:4,borderTop:`1px solid ${t.dividerMid}`}}><RR label={T.plGrossProfit} value={gp} bold/></div><RR label={T.plSubtractLabour} value={labC} accent="#38bdf8"/><RR label={T.plSubtractExp} value={expT} accent="#818cf8"/><div style={{paddingTop:6,marginTop:4,borderTop:`2px solid ${t.dividerStrong}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}><span style={{fontSize:14,fontWeight:700,color:np>=0?"#16a34a":"#dc2626"}}>{np>=0?T.plNetProfit:T.plNetLoss}</span><div style={{textAlign:"right"}}><span style={{fontSize:22,fontWeight:700,color:np>=0?"#16a34a":"#dc2626",fontFamily:"'Satoshi',-apple-system,BlinkMacSystemFont,sans-serif",fontVariantNumeric:"tabular-nums"}}>{fmt(Math.abs(np))}</span>{revenue>0&&<div style={{fontSize:11,color:np>=0?"#16a34a":"#dc2626"}}>{npP.toFixed(1)}%</div>}</div></div></div><div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}><button onClick={handleSave} style={{padding:"9px 20px",borderRadius:7,border:"none",cursor:"pointer",fontWeight:700,fontSize:13,background:"linear-gradient(135deg,#f97316,#ea580c)",color:"#fff"}}>{T.plSaveAndPrint}</button><button onClick={handleEmail} style={{padding:"9px 16px",borderRadius:7,border:"1px solid rgba(34,197,94,0.2)",background:"rgba(34,197,94,0.08)",color:"#16a34a",cursor:"pointer",fontWeight:600,fontSize:12}}>{T.plSendEmailBtn(apiConfig?.reportEmail||"")}</button>{PL_ACCOUNTING_EXPORT_LIVE&&(canUse("excelExport")
  ?(<div style={{display:"flex",flexDirection:"column",gap:4}}><div style={{display:"flex",gap:4}}><button onClick={()=>exportPLAcomba("acomba")} style={{padding:"7px 12px",borderRadius:6,border:"1px solid rgba(249,115,22,0.25)",background:"rgba(249,115,22,0.07)",color:"#f97316",cursor:"pointer",fontWeight:600,fontSize:11}}>⬇ Acomba</button><button onClick={()=>exportPLAcomba("sage50")} style={{padding:"7px 12px",borderRadius:6,border:"1px solid rgba(249,115,22,0.25)",background:"rgba(249,115,22,0.07)",color:"#f97316",cursor:"pointer",fontWeight:600,fontSize:11}}>⬇ Sage 50</button></div><div style={{fontSize:9.5,color:"#ca8a04",lineHeight:1.45,maxWidth:280}}>{lang==="en"?"Verify format with your accountant before importing.":"Vérifiez le format avec votre comptable avant d'importer."}</div></div>)
- :(<span style={{padding:"7px 12px",borderRadius:6,border:"1px solid rgba(107,114,128,0.2)",background:"none",color:"#6b7280",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}>{T.exportPLAcomba||"⬇ Acomba / Sage 50"}<span style={{fontSize:9,fontWeight:700,color:"#f97316",background:"rgba(249,115,22,0.1)",padding:"1px 5px",borderRadius:4}}>Pro</span></span>)}
+ :(<span style={{padding:"7px 12px",borderRadius:6,border:"1px solid rgba(107,114,128,0.2)",background:"none",color:"#6b7280",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}>{T.exportPLAcomba||"⬇ Acomba / Sage 50"}<span style={{fontSize:9,fontWeight:700,color:"#f97316",background:"rgba(249,115,22,0.1)",padding:"1px 5px",borderRadius:4}}>Pro</span></span>))}
  {saved&&<span style={{fontSize:12,color:"#16a34a",fontWeight:600}}>{T.saved}</span>}<button onClick={handleReset} style={{padding:"9px 16px",borderRadius:7,border:"1px solid rgba(239,68,68,0.2)",background:"rgba(239,68,68,0.08)",color:"#ef4444",cursor:"pointer",fontWeight:600,fontSize:12,marginLeft:"auto"}}>{T.plResetMonth}</button></div></div>);
 }
 
@@ -5976,11 +5982,8 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  setCloudSyncMap(syncMap);
 
  // ── Parse data per location ──
- const calcNet=(cashes=[])=>cashes.reduce((s,c)=>{
- if(c.posVentes!=null)return s+(c.posVentes||0);
- if(c.interac!=null&&c.finalCash!=null)return s+(c.interac||0)+(c.finalCash||0);
- return s;
- },0);
+ // Net sales of one day of a location, by the same rule as everywhere else.
+ const calcNet=(day)=>salesForDayDollars(day).net;
 
  const result={};
  for(const loc of locations){
@@ -5997,10 +6000,10 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  data=r?.value?JSON.parse(r.value):{};
  }
  // Monthly sales
- const monthlySales=Object.entries(data).filter(([k])=>k.startsWith(ym)).reduce((sum,[,v])=>sum+calcNet(v.cashes),0);
+ const monthlySales=Object.entries(data).filter(([k])=>k.startsWith(ym)).reduce((sum,[,v])=>sum+calcNet(v),0);
  // Yesterday's sales
  const ydData=data[yd];
- const ydSales=ydData?calcNet(ydData.cashes||[]):0;
+ const ydSales=ydData?calcNet(ydData):0;
  // Today balanced?
  const todayKey=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
  const todayData=data[todayKey];
@@ -6020,10 +6023,10 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  // Average $/dozen
  const allDays=Object.values(data);
  const dzDays=allDays.filter(v=>v&&(v.hamUsed||0)+(v.hotUsed||0)>0);
- const avgDz=dzDays.length?dzDays.reduce((s,v)=>s+(calcNet(v.cashes||[])/((v.hamUsed||0)+(v.hotUsed||0))),0)/dzDays.length:0;
+ const avgDz=dzDays.length?dzDays.reduce((s,v)=>s+(calcNet(v)/((v.hamUsed||0)+(v.hotUsed||0))),0)/dzDays.length:0;
  // Labour %
  const labDays=allDays.filter(v=>v&&v.labourCost&&v.labourCost>0);
- const avgLabourPct=labDays.length?labDays.reduce((s,v)=>{const net=calcNet(v.cashes||[]);return s+(net>0?v.labourCost/net*100:0);},0)/labDays.length:0;
+ const avgLabourPct=labDays.length?labDays.reduce((s,v)=>{const net=calcNet(v);return s+(net>0?v.labourCost/net*100:0);},0)/labDays.length:0;
  // Last filled date
  const filledDates=Object.keys(data).filter(k=>/^\d{4}-\d{2}-\d{2}$/.test(k)&&Object.keys(data[k]||{}).length>0).sort();
  const lastFilled=filledDates[filledDates.length-1]||null;
@@ -6055,8 +6058,7 @@ function ReseauTab({locations,facFactures,facCreditNotes,facClients,royaltyConfi
  for(let d=1;d<=dim;d++){
  const k=`${plMonth}-${String(d).padStart(2,'0')}`;
  const day=daily[k];if(!day)continue;
- const cashes=day.cashes||[];
- const net=cashes.reduce((s,c)=>(c.posVentes!=null)?s+(c.posVentes||0):(c.interac!=null&&c.finalCash!=null)?s+(c.interac||0)+(c.finalCash||0)+(c.livraisons||0):s,0);
+ const net=salesForDayDollars(day).net;
  autoRev+=net;autoLab+=day.labourCost||0;
  }
  const revenue=pl._revenueOverride!=null?pl._revenueOverride:autoRev;
@@ -6836,7 +6838,7 @@ function CloudAccountSection({cloudUser,syncStatus,onSignIn,onSignUp,onSignOut,o
  const syncLabel=syncStatus==="synced"?T.cfgCloudSynced:syncStatus==="syncing"?T.cfgCloudSyncing:syncStatus==="offline"?T.cfgCloudOffline:syncStatus==="error"?T.cfgCloudError:"";
 
  return(<div style={{background:t.card,border:`1px solid ${t.cardBorder}`,borderRadius:9,padding:11}}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}><span style={{fontSize:13,fontWeight:700,color:t.text}}>{T.cfgCloudTitle}</span>{cloudUser&&syncStatus&&<span style={{fontSize:10,fontWeight:700,color:syncColor,display:"flex",alignItems:"center",gap:3}}><span style={{display:"inline-block",animation:syncStatus==="syncing"?"biq-spin 1s linear infinite":"none"}}>{syncIcon}</span>{syncLabel}</span>}</div>{cloudUser
- ?(<><div style={{fontSize:11.5,color:t.text,marginBottom:8}}>{T.cfgCloudConnected(cloudUser.email, cloudUser.plan?.toUpperCase()||"FREE")}</div><div style={{display:"flex",gap:6,alignItems:"center"}}><button onClick={onSignOut} style={{fontSize:11,padding:"4px 12px",borderRadius:6,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:"pointer",fontWeight:600}}>{T.cfgCloudSignOut}</button><button onClick={doRefreshPlan} disabled={refreshingPlan} title="Rafraîchir le plan" style={{fontSize:11,padding:"4px 10px",borderRadius:6,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:refreshingPlan?"default":"pointer",fontWeight:600,opacity:refreshingPlan?0.5:1}}>{refreshingPlan?"…":"↻"}</button></div></>)
+ ?(<><div style={{fontSize:11.5,color:t.text,marginBottom:8}}>{T.cfgCloudConnected(cloudUser.email, cloudUser.plan?.toUpperCase()||"FREE")}</div><div style={{fontSize:10.5,color:t.textMuted,marginBottom:8,lineHeight:1.45}}>{T.cfgCloudPartialNote}</div><div style={{display:"flex",gap:6,alignItems:"center"}}><button onClick={onSignOut} style={{fontSize:11,padding:"4px 12px",borderRadius:6,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:"pointer",fontWeight:600}}>{T.cfgCloudSignOut}</button><button onClick={doRefreshPlan} disabled={refreshingPlan} title="Rafraîchir le plan" style={{fontSize:11,padding:"4px 10px",borderRadius:6,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:refreshingPlan?"default":"pointer",fontWeight:600,opacity:refreshingPlan?0.5:1}}>{refreshingPlan?"…":"↻"}</button></div></>)
  :mode==="idle"
  ?(<><div style={{fontSize:11,color:t.textMuted,marginBottom:10}}>{T.cfgCloudFreeNote}</div><div style={{display:"flex",gap:6}}><button onClick={()=>{setMode("signin");setMsg(null);}} style={{padding:"5px 14px",borderRadius:6,border:"none",background:"linear-gradient(135deg,#f97316,#ea580c)",color:"#fff",cursor:"pointer",fontWeight:700,fontSize:11}}>{T.cfgCloudSignIn}</button><button onClick={()=>{setMode("signup");setMsg(null);}} style={{padding:"5px 14px",borderRadius:6,border:`1px solid rgba(249,115,22,0.3)`,background:"rgba(249,115,22,0.07)",color:"#f97316",cursor:"pointer",fontWeight:700,fontSize:11}}>{T.cfgCloudSignUp}</button></div></>)
  :mode==="signin"
@@ -6849,7 +6851,12 @@ function CloudAccountSection({cloudUser,syncStatus,onSignIn,onSignUp,onSignOut,o
  {msg&&<div style={{fontSize:10.5,color:msg.ok?"#22c55e":"#ef4444",marginBottom:6}}>{msg.text}</div>}<div style={{display:"flex",gap:6,marginTop:4}}><button onClick={doSignUp} disabled={loading||!form.email||!form.password||form.password!==form.password2||!form.fullName} style={{padding:"5px 14px",borderRadius:6,border:"none",background:loading||!form.email||!form.password||form.password!==form.password2||!form.fullName?"rgba(255,255,255,0.05)":"linear-gradient(135deg,#f97316,#ea580c)",color:loading||!form.email||!form.password||form.password!==form.password2||!form.fullName?t.textDim:"#fff",cursor:loading?"default":"pointer",fontWeight:700,fontSize:11}}>{loading?T.cfgCloudLoading:T.cfgCloudSignUp}</button><button onClick={()=>setMode("idle")} style={{padding:"5px 10px",borderRadius:6,border:`1px solid ${t.cardBorder}`,background:t.section,color:t.textSub,cursor:"pointer",fontSize:11}}>{T.cancel}</button></div></div>)}</div>);
 }
 
+// kv_store flag: the owner has seen which months the sales correction changed.
+const SALES_FIX_NOTICE_KEY="dicann-sales-fix-notice-v1";
+
 // ── POS INTEGRATION SECTION ──
+// The POS systems the main process can fetch a day's sales from (pos:fetchDailySales).
+const POS_WITH_IMPORT=['square','clover','shopify'];
 function POSIntegrationSection({posCredentials,setPosCredentials,posAdvancedConfig,onSavePosAdvanced,t,T,canUse,showUpgradePrompt}){
  const [expandedPos,setExpandedPos]=useState(null);
  const [manualToken,setManualToken]=useState({});
@@ -6863,7 +6870,10 @@ function POSIntegrationSection({posCredentials,setPosCredentials,posAdvancedConf
     {id:'clover',  name:'Clover',       desc:T.posCloverDesc,  logo:''},
     {id:'shopify', name:'Shopify POS',  desc:T.posShopifyDesc, logo:''},
     {id:'maitred', name:"Maitre D'",    desc:T.posMaitredDesc, logo:'', apiKeyOnly:true, requiresServerUrl:true},
-  ];
+  // A POS with no connection behind it is not offered. Maitre D' saved a key and
+  // then answered "Unknown POS type" on every import; its PDF scan is unaffected.
+  // A key saved earlier still shows its card, so it can be disconnected.
+  ].filter(pos=>POS_WITH_IMPORT.includes(pos.id)||!!posCredentials?.[pos.id]?.connected);
 
   const doOAuth=async(posType)=>{
     setOauthStatus(s=>({...s,[posType]:'waiting'}));
@@ -7368,6 +7378,10 @@ function AppInner(){
   const [companyOrgConflict,setCompanyOrgConflict]=useState(null);
   const [facCreditNotes,setFacCreditNotes]=useState([]);
   const [booksCheckResult,setBooksCheckResult]=useState(null);
+  // Months whose sales figures changed when every screen moved to the one
+  // calculation (src/utils/daySales.mjs). Shown once, until dismissed.
+  const [salesFixMonths,setSalesFixMonths]=useState(null);
+  const dismissSalesFix=useCallback(()=>{setSalesFixMonths(null);window.api?.storage?.set?.(SALES_FIX_NOTICE_KEY,JSON.stringify({seenAt:new Date().toISOString()})).catch(()=>{});},[]);
   const [clientCredits,setClientCredits]=useState([]);
   const [facRecurrents,setFacRecurrents]=useState([]);
   const [invConfig,setInvConfig]=useState(DEFAULT_INV_CONFIG);
@@ -7375,7 +7389,7 @@ function AppInner(){
   const t=theme;
 
   useEffect(()=>{(async()=>{
-    try{const r=await window.api.storage.get("dicann-v7");if(r?.value){const ld=JSON.parse(r.value);setLiveData(ld);liveDataRef.current=ld;initialDatesRef.current=new Set(Object.keys(ld).filter(k=>Object.keys(ld[k]||{}).length>0));}}catch(e){}
+    try{const r=await window.api.storage.get("dicann-v7");if(r?.value){const ld=JSON.parse(r.value);setLiveData(ld);liveDataRef.current=ld;try{const seen=await window.api.storage.get(SALES_FIX_NOTICE_KEY);if(!seen?.value){const months=monthsChangedByCorrection(ld);if(months.length)setSalesFixMonths(months);}}catch(_){}initialDatesRef.current=new Set(Object.keys(ld).filter(k=>Object.keys(ld[k]||{}).length>0));}}catch(e){}
     try{const r2=await window.api.storage.get("dicann-roster");if(r2?.value)setRoster(JSON.parse(r2.value))}catch(e){}
     try{const r2b=await window.api.storage.get("dicann-emp-roster");if(r2b?.value)setEmpRoster(JSON.parse(r2b.value))}catch(e){}
     try{const r3=await window.api.storage.get("dicann-suppliers-v2");if(r3?.value){const v=JSON.parse(r3.value);if(Array.isArray(v))setSuppliers(v);}}catch(e){}
@@ -7585,21 +7599,18 @@ function AppInner(){
       const yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
       const ydk=dk(yesterday);
       const yRaw=ld[ydk];if(!yRaw||!Object.keys(yRaw).length)return;
-      const cashes=yRaw.cashes||[];
-      let posVN=0,manVN=0,posTPS_=0,posTVQ_=0,anyD=false,closedCnt=0;
+      const cashes=registersOfDay(yRaw);
+      let anyD=false,closedCnt=0;
       const totalRegs=cashes.length||1;
       cashes.forEach(c=>{
         const mc=c.interac!=null&&c.finalCash!=null;
-        const manT=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;
-        posVN+=c.posVentes||0;posTPS_+=c.posTPS||0;posTVQ_+=c.posTVQ||0;
-        manVN+=manT;
         if(c.posVentes!=null||c.interac!=null||c.finalCash!=null||(c.paid_ins_cents??0)!==0||(c.paid_outs_cents??0)!==0||(c.cash_tips_paid_cents??0)!==0||(c.till_transfers_in_cents??0)!==0||(c.till_transfers_out_cents??0)!==0)anyD=true;
         if(mc&&c.posVentes!=null)closedCnt++;
       });
       if(!anyD)return;
-      const hasPOS=cashes.some(c=>c.posVentes!=null);
-      const venteNet=hasPOS?posVN:manVN;
-      const total=hasPOS?posVN+posTPS_+posTVQ_:venteNet;
+      const ySales=salesForDayDollars(yRaw);
+      const venteNet=ySales.net;
+      const total=ySales.total;
       const emps_=yRaw.employees||[];let labC=0;emps_.forEach(e=>{if(e.hours&&e.wage)labC+=e.hours*e.wage;});
       const labP=venteNet>0&&labC>0?(labC/venteNet)*100:null;
       // WTD
@@ -7608,14 +7619,14 @@ function AppInner(){
       for(let i=0;i<=6;i++){
         const d_=new Date(mon);d_.setDate(mon.getDate()+i);if(d_>yesterday)break;
         const dk_=dk(d_);const day_=ld[dk_];
-        let s=0;if(day_&&Object.keys(day_).length){const cs=day_.cashes||[];let pv=0,mv=0;cs.forEach(c=>{pv+=c.posVentes||0;const mc=c.interac!=null&&c.finalCash!=null;mv+=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;});s=cs.some(c=>c.posVentes!=null)?pv:mv;}
+        const s=salesForDayDollars(day_).net;
         wtdVals.push(s);if(s>0){wtdSales+=s;wtdDays_++;}
       }
       // Same day last week (PRO WoW)
       const prevWeekD_=new Date(yesterday);prevWeekD_.setDate(yesterday.getDate()-7);
       const prevDk_=dk(prevWeekD_);
       const prevRaw=ld[prevDk_];let prevDay_=null;
-      if(prevRaw){const pcs=prevRaw.cashes||[];let pv=0,mv=0;pcs.forEach(c=>{pv+=c.posVentes||0;const mc=c.interac!=null&&c.finalCash!=null;mv+=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;});const s=pcs.some(c=>c.posVentes!=null)?pv:mv;if(s>0)prevDay_={anyData:true,venteNet:s};}
+      if(prevRaw){const s=salesForDayDollars(prevRaw).net;if(s>0)prevDay_={anyData:true,venteNet:s};}
       const isPro=canUse('cloudBackup');
       const flashLang_=cfg.flashLang||lang;
       const html=buildFlashReportHTML({
@@ -7647,20 +7658,18 @@ function AppInner(){
         if(lastSeen===ydk)return;
         // Build report data from yesterday's liveData
         const yRaw=liveData[ydk];if(!yRaw||!Object.keys(yRaw).length)return;
-        const cashes_=yRaw.cashes||[];
-        let posVN=0,manVN=0,posTPS_=0,posTVQ_=0,anyD=false,closedCnt=0;
+        const cashes_=registersOfDay(yRaw);
+        let anyD=false,closedCnt=0;
         const totalRegs_=cashes_.length||1;
         cashes_.forEach(c=>{
           const mc=c.interac!=null&&c.finalCash!=null;
-          const manT=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;
-          posVN+=c.posVentes||0;posTPS_+=c.posTPS||0;posTVQ_+=c.posTVQ||0;manVN+=manT;
           if(c.posVentes!=null||c.interac!=null||c.finalCash!=null||(c.paid_ins_cents??0)!==0||(c.paid_outs_cents??0)!==0||(c.cash_tips_paid_cents??0)!==0||(c.till_transfers_in_cents??0)!==0||(c.till_transfers_out_cents??0)!==0)anyD=true;
           if(mc&&c.posVentes!=null)closedCnt++;
         });
         if(!anyD)return;
-        const hasPOS=cashes_.some(c=>c.posVentes!=null);
-        const venteNet_=hasPOS?posVN:manVN;
-        const total_=hasPOS?posVN+posTPS_+posTVQ_:venteNet_;
+        const ySales_=salesForDayDollars(yRaw);
+        const venteNet_=ySales_.net;
+        const total_=ySales_.total;
         const emps_=yRaw.employees||[];let labC_=0;emps_.forEach(e=>{if(e.hours&&e.wage)labC_+=e.hours*e.wage;});
         const labP_=venteNet_>0&&labC_>0?(labC_/venteNet_)*100:null;
         // WTD
@@ -7669,7 +7678,7 @@ function AppInner(){
         for(let i=0;i<=6;i++){
           const d_=new Date(mon_);d_.setDate(mon_.getDate()+i);if(d_>yesterday)break;
           const dk_=dk(d_);const dr=liveData[dk_];
-          if(dr&&Object.keys(dr).length){const cs=dr.cashes||[];let pv=0,mv=0;cs.forEach(c=>{pv+=c.posVentes||0;const mc=c.interac!=null&&c.finalCash!=null;mv+=mc?(c.interac||0)+(c.finalCash||0)+(c.deposits||0):0;});const s=cs.some(c=>c.posVentes!=null)?pv:mv;if(s>0){wtdSales_+=s;wtdDays__++;}}
+          {const s=salesForDayDollars(dr).net;if(s>0){wtdSales_+=s;wtdDays__++;}}
         }
         const reportData={date:ydk,venteNet:venteNet_,total:total_,wtdSales:wtdSales_,wtdDays:wtdDays__,closedCount:closedCnt,totalRegs:totalRegs_,isClosed:!!(closedDays||{})[ydk],labourCost:labC_,labourPct:labP_,cashes:cashes_,closePatterns:closePatterns||[]};
         setFlashReport(reportData);
@@ -8100,7 +8109,7 @@ function AppInner(){
     const hR=itemResults.ham?.received??0;
     const hoR=itemResults.hot?.received??0;
     const cashes=r.cashes||[];
-    let posVN=0,posTPS_=0,posTVQ_=0,posLiv_=0,posDisc_=0,posRef_=0,manVN=0,allB=true,anyD=false;
+    let allB=true,anyD=false;
     cashes.forEach(c=>{
       const mc_=c.interac!=null&&c.finalCash!=null;
       // Manual = terminal + cash remaining in till + deposits removed to safe
@@ -8108,24 +8117,22 @@ function AppInner(){
       // POS total = Sales + GST + QST (deliveries are subset of sales, not added)
       const posT_=(c.posVentes||0)+(c.posTPS||0)+(c.posTVQ||0);
       const expectedInReg_=posT_-(c.posLivraisons||0)+(c.float??0);
-      posVN+=c.posVentes||0;posTPS_+=c.posTPS||0;posTVQ_+=c.posTVQ||0;posLiv_+=c.posLivraisons||0;
-      posDisc_+=c.posDiscounts||0;posRef_+=c.posRefunds||0;
-      manVN+=manT_;
       if(c.posVentes!=null||c.interac!=null||c.finalCash!=null||(c.paid_ins_cents??0)!==0||(c.paid_outs_cents??0)!==0||(c.cash_tips_paid_cents??0)!==0||(c.till_transfers_in_cents??0)!==0||(c.till_transfers_out_cents??0)!==0)anyD=true;
       if(!mc_||!c.posVentes||Math.abs(manT_-expectedInReg_)>1)allB=false;
     });
-    // Net Sales = Sales before tax − Discounts − Refunds. Fall back to manual for historical data.
-    const hasPOS=posVN>0;
-    const vN=hasPOS?posVN-posDisc_-posRef_:manVN;
-    const tps=hasPOS?posTPS_:Math.round(vN*0.05*100)/100;
-    const tvq=hasPOS?posTVQ_:Math.round(vN*0.09975*100)/100;
-    // Total POS = Sales before tax + GST + QST (deliveries already included in Sales)
-    const tot=hasPOS?posVN+posTPS_+posTVQ_:Math.round((vN+tps+tvq)*100)/100;
+    // Sales, taxes and total come from the one calculation every screen and the
+    // GST/QST return share (src/utils/daySales.mjs): POS sales less discounts and
+    // refunds, or, with no POS figures, the counted money with its tax taken out.
+    const sales=salesForDayDollars(liveData[dt]);
+    const vN=sales.net;
+    const tps=sales.gst;
+    const tvq=sales.qst;
+    const tot=sales.total;
     const moy=vN>0&&tDoz>0?vN/tDoz:null;
     const emps=r.employees||[];let labC=0,labH=0;emps.forEach(e=>{if(e.hours&&e.wage){labC+=e.hours*e.wage;labH+=e.hours}});
     const labP=vN>0&&labC>0?(labC/vN)*100:null;
     return{...r,venteNet:vN,tps,tvq,total:tot,allBal:allB,anyData:anyD,hamStart:hamS,hamEnd:r.hamEnd,hamReceived:hR,hamUsed:hamU,hotStart:hotS,hotEnd:r.hotEnd,hotReceived:hoR,hotUsed:hotU,totalDoz:tDoz,moyenne:moy,labourCost:labC,labourHrs:labH,labourPct:labP,itemResults};
-  },[getLR,getIC,invConfig]);
+  },[getLR,getIC,invConfig,liveData]);
 
   const today=computeDay(selectedDate);const d=new Date(selectedDate+"T12:00:00");const holiday=getHol(d);const raw=getLR(selectedDate);const _shiftMode=!!closePolicy?.shift_mode_enabled;const cashes=_shiftMode&&currentShiftKey?(liveData[selectedDate]?.shiftCashes?.[currentShiftKey]??[]):raw.cashes;const emps=raw.employees;const _curShiftSess=_shiftMode&&currentShiftKey?sessionsForDay.find(s=>s.shift_key===currentShiftKey):null;const _sessionLocked=(_shiftMode?_curShiftSess?.status:activeCloseSession?.status)==='finalized';
   const _dayVarianceCents=useMemo(()=>{if(!_shiftMode)return null;const sc=liveData[selectedDate]?.shiftCashes||{};let t=0;let any=false;for(const[sk,arr]of Object.entries(sc)){const prevKey=precedingShiftKey(sk);const cfCents=sessionsForDay.find(s=>s.shift_key===prevKey)?.carry_forward_float_cents??0;for(const c of arr){const v=computeRegisterVariance(c,cfCents>0?cfCents:null);if(v!=null){t+=Math.round(v*100);any=true;}}}return any?t:null;},[_shiftMode,liveData,selectedDate,sessionsForDay]);
@@ -8478,14 +8485,7 @@ function AppInner(){
     try{const r=await window.api.storage.get(`dicann-v7-loc-${locId}`);
     if(!r?.value)return 0;
     const data=JSON.parse(r.value);
-    return Object.entries(data).filter(([k])=>k.startsWith(yearMonth)).reduce((sum,[,v])=>{
-      const cashes=v.cashes||[];
-      const net=cashes.reduce((s,c)=>{
-        if(c.posVentes!=null)return s+(c.posVentes||0);
-        if(c.interac!=null&&c.finalCash!=null)return s+(c.interac||0)+(c.finalCash||0);
-        return s;
-      },0);return sum+net;
-    },0);
+    return Object.entries(data).filter(([k])=>k.startsWith(yearMonth)).reduce((sum,[,v])=>sum+salesForDayDollars(v).net,0);
     }catch(e){return 0;}
   },[]);
 
@@ -8909,6 +8909,7 @@ function AppInner(){
  {at("today","encaisse")&&<TabBanner title={T.bannerEncaisseTitle} desc={T.bannerEncaisseDesc} settingsHint={T.bannerEncaisseSettings} dismissed={dismissedBanners.has("encaisse")} onDismiss={()=>dismissBanner("encaisse")}/>}
  {at("today","intelligence")&&<TabBanner title={T.bannerIntelTitle} desc={T.bannerIntelDesc} settingsHint={T.bannerIntelSettings} dismissed={dismissedBanners.has("intelligence")} onDismiss={()=>dismissBanner("intelligence")}/>}
  {activeTab==="facturation"&&<TabBanner title={T.bannerFacTitle} desc={T.bannerFacDesc} settingsHint={T.bannerFacSettings} dismissed={dismissedBanners.has("facturation")} onDismiss={()=>dismissBanner("facturation")}/>}
+ {salesFixMonths&&salesFixMonths.length>0&&<TabBanner title={T.salesFixTitle} desc={T.salesFixNotice(salesFixMonths.map(m=>`${T.months[parseInt(m.slice(5),10)-1]} ${m.slice(0,4)}`).join(", "))} dismissed={false} onDismiss={dismissSalesFix}/>}
  {activeTab==="facturation"&&booksCheckResult&&<BooksCheckBanner result={booksCheckResult} onDismiss={()=>setBooksCheckResult(null)}/>}
  {at("today","previsions")&&previsionsEnabled&&<TabBanner title={T.bannerPrevTitle} desc={T.bannerPrevDesc} settingsHint={T.bannerPrevSettings} dismissed={dismissedBanners.has("previsions")} onDismiss={()=>dismissBanner("previsions")}/>}
  {at("operations","daily")&&(<div style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:6}}><div style={{display:"flex",alignItems:"center",gap:6}}><button onClick={()=>{const n=new Date(d);n.setDate(n.getDate()-1);setSelectedDate(dk(n))}} style={{background:t.section,border:`1px solid ${t.cardBorder}`,borderRadius:5,color:t.text,padding:"3px 8px",cursor:"pointer",fontSize:13}}>←</button><div><div style={{fontSize:15,fontWeight:700,textTransform:"capitalize",color:t.text,display:"flex",alignItems:"center",gap:6}}>{fmtD(d,T)}{isDayComplete&&<span style={{fontSize:9.5,fontWeight:700,color:"#16a34a",background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:10,padding:"1px 7px",lineHeight:1.6}}>{T.statusDayComplete}</span>}{(()=>{if(closeStatus==='closed_clean')return<span style={{fontSize:9.5,fontWeight:700,color:"#16a34a",background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:10,padding:"1px 7px",lineHeight:1.6}}>{T.closeStatusClean}</span>;if(closeStatus==='closed_with_warnings')return<span style={{fontSize:9.5,fontWeight:700,color:"#f97316",background:"rgba(249,115,22,0.1)",border:"1px solid rgba(249,115,22,0.25)",borderRadius:10,padding:"1px 7px",lineHeight:1.6}}>{T.closeStatusWarnings}</span>;if(closeStatus==='in_progress')return<span style={{fontSize:9.5,fontWeight:600,color:t.textMuted,background:t.section,border:`1px solid ${t.cardBorder}`,borderRadius:10,padding:"1px 7px",lineHeight:1.6}}>{T.closeStatusInProgress}</span>;return null;})()}{editedAfterClose&&<span style={{fontSize:9,fontWeight:700,color:"#f59e0b",background:"rgba(245,158,11,0.1)",border:"1px solid rgba(245,158,11,0.25)",borderRadius:10,padding:"1px 6px",lineHeight:1.6}}>{T.closeStatusEditedAfter}</span>}</div><div style={{display:"flex",gap:3,marginTop:1,flexWrap:"wrap"}}>{holiday&&<span style={{fontSize:9,background:t.warnBg,color:t.warnText,padding:"1px 5px",borderRadius:8,fontWeight:600}}>{holiday}</span>}

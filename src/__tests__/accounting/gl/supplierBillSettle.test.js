@@ -2,7 +2,7 @@
  * APSETTLE-001  a bill marked paid by hand settles against the account chosen
  * APSETTLE-002  with no account it falls back to cash, and says which was used
  * APSETTLE-003  undoing a hand payment reverses it; one from a statement line is refused
- * APSETTLE-004  the two migration lists carry the same versions
+ * APSETTLE-004  there is one migration list, with every version once
  *
  * "Mark paid" posted every payment against 1010 whatever the bill was really
  * paid with, so a card-paid bill understated the card and overstated cash. The
@@ -87,17 +87,16 @@ describe('APSETTLE-003 undoing', () => {
   });
 });
 
-describe('APSETTLE-004 the two migration lists agree', () => {
-  it('database.js and migrations.js carry the same versions', () => {
+describe('APSETTLE-004 there is one migration list', () => {
+  it('migrations.js holds every version once and database.js holds none of its own', () => {
     const ROOT = path.resolve(__dirname, '../../../..');
     const versions = (f) => (fs.readFileSync(path.join(ROOT, f), 'utf8').match(/^\s+version: (\d+),/gm) || [])
       .map(l => parseInt(l.replace(/\D/g, ''), 10));
-    // Declaration order differs between the two files; runMigrations sorts by
-    // version, so the set is what matters.
-    const a = versions('src/db/database.js').sort((x, y) => x - y);
-    const b = versions('src/db/migrations.js').sort((x, y) => x - y);
+    // Declaration order is not version order; runMigrations sorts by version.
+    const a = versions('src/db/migrations.js').sort((x, y) => x - y);
     expect(a.length).toBeGreaterThan(40);
-    expect(a).toEqual(b);
     expect(new Set(a).size).toBe(a.length);
+    expect(a).toEqual(a.map((_, i) => i + 1));
+    expect(versions('src/db/database.js')).toEqual([]);
   });
 });

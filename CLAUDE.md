@@ -100,8 +100,12 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
 - `main.js` -- Electron main process, all IPC handlers, SQLite access
 - `preload.js` -- contextBridge exposing `window.api.*`
 - `src/App.jsx` -- full React app (~9000 lines)
-- `src/db/database.js` -- SQLite wrapper, migrations, all data functions
-- `src/db/migrations.js` -- versioned migration chain
+- `src/db/database.js` -- SQLite wrapper, all data functions; it runs the migrations
+- `src/db/migrations.js` -- the versioned migration chain, the only copy: the app
+  and the tests both build from it. Never edit a shipped migration; add a new one.
+- `src/utils/daySales.mjs` -- the one calculation of a day's sales (`salesForDay`).
+  The Daily tab, the P&L, the year-end package, the network views, the flash
+  report and the GST/QST return all read it; never sum register figures elsewhere.
 - `src/connector/` -- the AI connector: a local MCP server in the main process
   (127.0.0.1 only, off until enabled in Settings, access key on every call).
   `tools/*.mjs` are the actions an AI may take. A tool calls the existing data

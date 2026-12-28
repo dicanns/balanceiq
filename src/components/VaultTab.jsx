@@ -42,7 +42,6 @@ const T = {
     entityJournalEntry: 'Écriture comptable',
     entityDailyEntry: 'Entrée quotidienne',
     entityUnknown: 'Non classé',
-    proOnlyCloud: 'Synchronisation cloud disponible en version Pro.',
     proOnlyExport: 'Export d\'année disponible en version Pro.',
     upgradeBtn: 'Passer à Pro',
     reassign: 'Classer',
@@ -91,7 +90,6 @@ const T = {
     entityJournalEntry: 'Journal entry',
     entityDailyEntry: 'Daily entry',
     entityUnknown: 'Unclassified',
-    proOnlyCloud: 'Cloud sync available on Pro plan.',
     proOnlyExport: 'Year export available on Pro plan.',
     upgradeBtn: 'Upgrade to Pro',
     reassign: 'Classify',
@@ -369,8 +367,8 @@ export default function VaultTab({ lang = 'fr', canUsePro = false, onUpgrade }) 
       {/* Privacy note */}
       <div style={{ marginTop: 12, padding: '8px 12px', borderRadius: 6, background: 'rgba(14,165,233,0.06)', border: '1px solid rgba(14,165,233,0.12)', fontSize: 10.5, color: '#7dd3fc' }}>
         🔒 {lang === 'fr'
-          ? 'Les documents sont stockés localement sur votre ordinateur. La synchronisation cloud (Pro) utilise un chiffrement côté serveur AES-256 - BalanceIQ peut déchiffrer vos documents pour les synchroniser. Ce n\'est pas du chiffrement de bout en bout.'
-          : 'Documents are stored locally on your computer. Cloud sync (Pro) uses server-side AES-256 encryption - BalanceIQ can decrypt your documents for sync. This is not end-to-end encryption.'}
+          ? 'Les documents sont stockés localement sur votre ordinateur. Ils ne sont pas envoyés dans le cloud : gardez vos sauvegardes locales.'
+          : 'Documents are stored locally on your computer. They are not sent to the cloud: keep your local backups.'}
       </div>
     </div>
   );

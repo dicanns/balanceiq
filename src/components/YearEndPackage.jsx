@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { escapeHtml as esc } from '../utils/htmlSafe.mjs';
 import { documentTotals, calcInvoiceOutstanding, documentDiscount, clientExemptOpts } from '../utils/calculations.js';
+import { salesForDay, GST_RATE, QST_RATE } from '../utils/daySales.mjs';
 
 // Statuses that carry no receivable and no revenue in the journal.
 const NOT_BILLED_STATUSES = ['Brouillon', 'Annulée'];
@@ -15,15 +16,10 @@ function invoiceFigures(f, client, asOf) {
   return { sub: t.sousTotal, tps: t.tpsTotal, tvq: t.tvqTotal, total: t.total, due };
 }
 
-// Helper: compute net sales for a day from raw caisse data
+// Net sales of a day, by the one calculation every screen and the GST/QST
+// return share. (This used to take the counted money, tax included, as revenue.)
 function dayVenteNet(dayData) {
-  if (!dayData?.cashes) return 0;
-  return dayData.cashes.reduce((s, c) =>{
-    if (c.finalCash != null && c.float != null) {
-      return s + (c.interac || 0) + (c.livraisons || 0) + (c.deposits || 0) + (c.finalCash || 0) - (c.float || 0);
-    }
-    return s;
-  }, 0);
+  return salesForDay(dayData).net / 100;
 }
 
 // Helper: sum bills array or fallback to direct value
@@ -277,7 +273,7 @@ async function buildTaxHTML(fiscalStart, fiscalEnd, liveData, suppliers, lang) {
       continue;
     }
     registerOnly = true;
-    let qRev = 0, qTpsCti = 0, qTvqRti = 0;
+    let qRev = 0, qTpsC = 0, qTvqC = 0, qTpsCti = 0, qTvqRti = 0;
     for (const month of q.months) {
       const [my, mm] = month.split('-');
       const daysInMonth = new Date(parseInt(my), parseInt(mm), 0).getDate();
@@ -286,13 +282,18 @@ async function buildTaxHTML(fiscalStart, fiscalEnd, liveData, suppliers, lang) {
         const r = await window.api.storage.get(`dicann-pl-${month}`);
         if (r?.value) plData = JSON.parse(r.value);
       } catch (e) { /* no data */ }
-      let monthRev = 0;
+      let monthRev = 0, monthGst = 0, monthQst = 0;
       for (let d = 1; d <= daysInMonth; d++) {
         const key = `${my}-${mm}-${String(d).padStart(2, '0')}`;
-        monthRev += dayVenteNet(liveData[key]);
+        const day = salesForDay(liveData[key]);
+        monthRev += day.net / 100; monthGst += day.gst / 100; monthQst += day.qst / 100;
       }
-      if (plData._revenueOverride != null) monthRev = plData._revenueOverride;
-      qRev += monthRev;
+      // A revenue typed over the month is a figure before tax, as on the return.
+      if (plData._revenueOverride != null) {
+        monthRev = plData._revenueOverride;
+        monthGst = monthRev * GST_RATE; monthQst = monthRev * QST_RATE;
+      }
+      qRev += monthRev; qTpsC += monthGst; qTvqC += monthQst;
       for (const key of Object.keys(plData)) {
         if (!key.endsWith('_bills') || !Array.isArray(plData[key])) continue;
         for (const bill of plData[key]) {
@@ -302,7 +303,6 @@ async function buildTaxHTML(fiscalStart, fiscalEnd, liveData, suppliers, lang) {
         }
       }
     }
-    const qTpsC = qRev * 0.05, qTvqC = qRev * 0.09975;
     totRev += qRev; totTpsC += qTpsC; totTvqC += qTvqC;
     totTpsN += qTpsC - qTpsCti; totTvqN += qTvqC - qTvqRti;
     qRows.push({ label: q.label, rev: qRev, tpsC: qTpsC, tvqC: qTvqC, tpsCti: qTpsCti, tvqRti: qTvqRti, tpsNet: qTpsC - qTpsCti, tvqNet: qTvqC - qTvqRti });

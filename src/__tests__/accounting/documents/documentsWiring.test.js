@@ -3,7 +3,7 @@
  * DOC-041  storage:set routes document keys to the store
  * DOC-042  invoices:commit runs the ledger step before the upsert, inside withTransaction
  * DOC-043  FactureEditor's save, email send and void use invoices.commit
- * DOC-044  the migration exists in both chains and the new IPC is exposed
+ * DOC-044  the migration is in the one chain the app and the tests run, and the new IPC is exposed
  * DOC-045  every user-facing string is in both languages
  */
 import { describe, it, expect } from 'vitest';
@@ -140,9 +140,10 @@ describe('DOC-043 FactureEditor', () => {
 });
 
 describe('DOC-044 plumbing', () => {
-  it('the migration is in the app chain and in the test chain', () => {
-    expect(db).toMatch(/version: 51,[^{}]*?restoreSafe: true,\s*description: 'Documents table/);
+  it('the migration is in the one chain, which the app runs', () => {
     expect(read('src/db/migrations.js')).toMatch(/version: 51,[^{}]*?restoreSafe: true,\s*description: 'Documents table/);
+    expect(db).toMatch(/const \{ MIGRATIONS,[^}]*\} = require\('\.\/migrations\.js'\);/);
+    expect(db).not.toMatch(/^\s+version: \d+,/m);
   });
   it('preload exposes documents, invoices and books', () => {
     expect(preload).toMatch(/documents: \{[^}]*documents:list[^}]*documents:saveChanges/s);

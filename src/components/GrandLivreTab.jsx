@@ -1,43 +1,13 @@
 import { calcInvoiceOutstanding, documentTotals, documentDiscount } from '../utils/calculations.js';
 import YearEndTab from './YearEndTab.jsx';
-import { reversibleInJournal } from '../utils/journalSources.mjs';
+import { reversibleInJournal, MANUAL_SOURCE_LABELS, sourceLabel, sourceUndoHint } from '../utils/journalSources.mjs';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
-// Entries that belong to a document are undone from that document, so the
-// document and the ledger never disagree.
-function sourceHint(type, lang) {
-  const en = lang === 'en';
-  const where = {
-    invoice:         en ? 'the invoice' : 'la facture',
-    invoice_payment: en ? 'the invoice payment' : 'le paiement de la facture',
-    refund:          en ? 'the credit note' : "la note de crédit",
-    bill:            en ? 'the bill' : 'la facture fournisseur',
-    bill_payment:    en ? 'the bill payment' : 'le paiement du fournisseur',
-    bank_tx:         en ? 'the bank line' : 'la ligne bancaire',
-  }[type] || (en ? 'the source document' : "le document d'origine");
-  return en ? `Undo from ${where}` : `À annuler depuis ${where}`;
-}
-
-const SOURCE_LABELS = {
-  invoice:          { fr: 'Facture',           en: 'Invoice' },
-  invoice_payment:  { fr: 'Paiement facture',  en: 'Invoice payment' },
-  refund:           { fr: 'Remboursement',     en: 'Refund' },
-  bill:             { fr: 'Facture fournisseur',en: 'Bill' },
-  bill_payment:     { fr: 'Paiement fourn.',   en: 'Bill payment' },
-  bank_tx:          { fr: 'Transaction banc.', en: 'Bank transaction' },
-  tax_close:        { fr: 'Fermeture taxe',    en: 'Tax close' },
-  depreciation:     { fr: 'Amortissement',     en: 'Depreciation' },
-  recurring:        { fr: 'Récurrent',         en: 'Recurring' },
-  manual:           { fr: 'Manuel',            en: 'Manual' },
-  opening_balance:  { fr: 'Solde ouverture',   en: 'Opening balance' },
-  year_close:       { fr: 'Fermeture annuelle',en: 'Year-close' },
-  reversal:         { fr: 'Annulation',        en: 'Reversal' },
-  stripe_fee:       { fr: 'Frais Stripe',      en: 'Stripe fee' },
-  stripe_payout:    { fr: 'Virement Stripe',   en: 'Stripe payout' },
-  suspense_promote: { fr: 'Reclassification',  en: 'Reclassify' },
-};
+// Labels and undo hints for an entry's source live with the source rules, so the
+// Journal names every source BalanceIQ writes, not only the hand-typed ones.
+const SOURCE_LABELS = MANUAL_SOURCE_LABELS;
 
 const STATUS_STYLE = {
   draft:    { bg: '#1e293b', color: '#94a3b8', label: { fr: 'Brouillon', en: 'Draft' } },
@@ -123,11 +93,11 @@ const UI = {
     ledgerExportFormat:   'Format',
     ledgerExportAcomba:   'Acomba',
     ledgerExportSage50:   'Sage 50',
-    ledgerExportQB:       'QuickBooks (IIF)',
+    ledgerExportQB:       'QuickBooks Desktop (IIF)',
     ledgerExportBtn:      'Télécharger',
     ledgerExportDone:     (n) => `${n} ligne(s) exportée(s)`,
     ledgerExportNone:     'Aucune écriture trouvée pour cette période',
-    ledgerExportPro:      'L\'export Acomba, Sage 50 et QuickBooks est inclus dans le forfait Pro.',
+    ledgerExportPro:      'L\'export Acomba, Sage 50 et QuickBooks Desktop est inclus dans le forfait Pro.',
     newEntry:         '+ Nouvelle écriture',
     search:           'Rechercher…',
     statusAll:        'Tous',
@@ -248,11 +218,11 @@ const UI = {
     ledgerExportFormat:   'Format',
     ledgerExportAcomba:   'Acomba',
     ledgerExportSage50:   'Sage 50',
-    ledgerExportQB:       'QuickBooks (IIF)',
+    ledgerExportQB:       'QuickBooks Desktop (IIF)',
     ledgerExportBtn:      'Download',
     ledgerExportDone:     (n) => `${n} line(s) exported`,
     ledgerExportNone:     'No entries found for this period',
-    ledgerExportPro:      'Acomba, Sage 50 and QuickBooks export is included in the Pro plan.',
+    ledgerExportPro:      'Acomba, Sage 50 and QuickBooks Desktop export is included in the Pro plan.',
     newEntry:         '+ New entry',
     search:           'Search…',
     statusAll:        'All',
@@ -750,7 +720,6 @@ function JournalTab({ lang, accounts }) {
           <tbody>
             {entries.map(entry => {
               const sc = STATUS_STYLE[entry.status] || STATUS_STYLE.draft;
-              const srcLabel = SOURCE_LABELS[entry.source_type];
               return (
                 <tr key={entry.id} style={{ borderBottom: '1px solid #1a1d2e' }}
                   onMouseEnter={e => e.currentTarget.style.background = '#1e2235'}
@@ -760,7 +729,7 @@ function JournalTab({ lang, accounts }) {
                   <td style={{ padding: '9px 6px', color: '#cbd5e1', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {entry.description || '-'}
                   </td>
-                  <td style={{ padding: '9px 6px', color: '#64748b' }}>{srcLabel ? srcLabel[lang] : entry.source_type}</td>
+                  <td style={{ padding: '9px 6px', color: '#64748b' }}>{sourceLabel(entry.source_type, lang)}</td>
                   <td style={{ padding: '9px 6px', textAlign: 'center' }}>
                     <span style={{ background: sc.bg, color: sc.color, padding: '2px 8px', borderRadius: 12, fontSize: 11 }}>
                       {sc.label[lang]}
@@ -778,7 +747,7 @@ function JournalTab({ lang, accounts }) {
                         <button onClick={() => setReverseEntry(entry)} style={{ ...btnActionSm, color: '#fbbf24' }}>{t.reverseBtn}</button>
                       )}
                       {entry.status === 'posted' && !reversibleInJournal(entry) && !entry.reverses_entry_id && (
-                        <span title={sourceHint(entry.source_type, lang)} style={{ color: '#64748b', fontSize: 11, alignSelf: 'center' }}>{sourceHint(entry.source_type, lang)}</span>
+                        <span title={sourceUndoHint(entry.source_type, lang)} style={{ color: '#64748b', fontSize: 11, alignSelf: 'center' }}>{sourceUndoHint(entry.source_type, lang)}</span>
                       )}
                     </div>
                   </td>
@@ -1440,13 +1409,13 @@ function ExportTab({ lang = 'fr', canUse }) {
   const FORMATS = [
     ['acomba', t.ledgerExportAcomba || 'Acomba'],
     ['sage50', t.ledgerExportSage50 || 'Sage 50'],
-    ['qb',     t.ledgerExportQB    || 'QuickBooks (IIF)'],
+    ['qb',     t.ledgerExportQB    || 'QuickBooks Desktop (IIF)'],
   ];
 
   return (
     <div style={{ maxWidth: 520, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 13, fontWeight: 700, color: '#e2e8f0', marginBottom: 2 }}>{t.ledgerExport || 'Exporter le journal'}</div>
-      <div style={{ fontSize: 11, color: '#94a3b8' }}>{lang === 'fr' ? 'Exporte toutes les écritures comptabilisées vers Acomba, Sage 50 ou QuickBooks pour votre comptable.' : 'Exports all posted journal entries to Acomba, Sage 50, or QuickBooks for your accountant.'}</div>
+      <div style={{ fontSize: 11, color: '#94a3b8' }}>{lang === 'fr' ? 'Exporte toutes les écritures comptabilisées vers Acomba, Sage 50 ou QuickBooks Desktop pour votre comptable.' : 'Exports all posted journal entries to Acomba, Sage 50, or QuickBooks Desktop for your accountant.'}</div>
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
         <div><div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 3 }}>{t.ledgerExportDateFrom || 'Du'}</div><input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 5, color: '#e2e8f0', padding: '5px 8px', fontSize: 12 }} /></div>
         <div><div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 3 }}>{t.ledgerExportDateTo || 'Au'}</div><input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 5, color: '#e2e8f0', padding: '5px 8px', fontSize: 12 }} /></div>

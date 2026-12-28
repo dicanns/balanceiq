@@ -2,7 +2,7 @@
  * COST-001  pack price to unit price helper
  * COST-002  ingredientUpsert computes, stamps and records price changes
  * COST-003  recipe cost follows a changed case price
- * COST-004  migration 52 is additive, idempotent and identical in both chains
+ * COST-004  migration 52 is additive, idempotent and in the one chain the app runs
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import fs from 'node:fs';
@@ -150,9 +150,9 @@ describe('COST-004 migration 52', () => {
     const i = s.indexOf('version: 52,');
     return s.slice(i, s.indexOf('\n];', i));
   };
-  it('is identical in both chains and restoreSafe', () => {
-    const a = block('src/db/database.js');
-    expect(a).toBe(block('src/db/migrations.js'));
+  it('is in the one chain the app runs, and restoreSafe', () => {
+    const a = block('src/db/migrations.js');
+    expect(dbMod.MIGRATIONS).toBe(MIGRATIONS);
     expect(a).toMatch(/restoreSafe: true,/);
     expect(MIGRATIONS.find(m => m.version === 52).restoreSafe).toBe(true);
   });

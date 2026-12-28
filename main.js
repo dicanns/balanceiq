@@ -11,6 +11,7 @@ if (!app.isPackaged) { try { require('dotenv').config(); } catch(_) {} }
 // at build time; without it every crash in this process went unreported.
 // Nothing leaves without passing the scrubber.
 const { scrubEvent, scrubBreadcrumb } = require('./src/services/sentryScrub.mjs');
+const { posDayBounds } = require('./src/utils/posDay.mjs');
 function sentryDsn() {
   if (process.env.SENTRY_DSN) return process.env.SENTRY_DSN;
   try {
@@ -1553,8 +1554,7 @@ ipcMain.handle('pos:fetchDailySales', async (_event, posType, dateStr) => {
   if (!cred?.accessToken) return { error: 'POS not connected' };
   try {
     if (posType === 'square') {
-      const begin = `${dateStr}T00:00:00-05:00`;
-      const end   = `${dateStr}T23:59:59-05:00`;
+      const { begin, end } = posDayBounds(dateStr);
       const registers = [];
       for (const loc of (cred.locations || [{ id: null, name: cred.merchantName }])) {
         const params = new URLSearchParams({ begin_time: begin, end_time: end, limit: '200' });
@@ -1605,10 +1605,11 @@ ipcMain.handle('pos:fetchDailySales', async (_event, posType, dateStr) => {
       return { registers };
     }
     if (posType === 'clover') {
-      const start = new Date(`${dateStr}T00:00:00-05:00`).getTime();
-      const end   = new Date(`${dateStr}T23:59:59-05:00`).getTime();
+      const { beginMs: start, endMs: end } = posDayBounds(dateStr);
       const res = await netRequest({ method: 'GET', url: `${posBaseUrl('clover')}/v3/merchants/${cred.merchantId}/orders?filter=createdTime>=${start}&limit=200`, headers: { Authorization: `Bearer ${cred.accessToken}` } });
-      const orders = (res.body?.elements || []).filter(o => o.state === 'locked');
+      // The request asks for everything since the start of the day, so orders of
+      // later days are dropped here: importing a past day counted them too.
+      const orders = (res.body?.elements || []).filter(o => o.state === 'locked' && !(Number(o.createdTime) > end));
       let totalCents = 0, tipCents = 0, discountCents = 0;
       const hourlyMap = {};
       for (const o of orders) {
@@ -1639,7 +1640,8 @@ ipcMain.handle('pos:fetchDailySales', async (_event, posType, dateStr) => {
       }]};
     }
     if (posType === 'shopify') {
-      const params = new URLSearchParams({ status: 'any', financial_status: 'paid', source_name: 'pos', created_at_min: `${dateStr}T00:00:00-05:00`, created_at_max: `${dateStr}T23:59:59-05:00`, limit: '250' });
+      const shopDay = posDayBounds(dateStr);
+      const params = new URLSearchParams({ status: 'any', financial_status: 'paid', source_name: 'pos', created_at_min: shopDay.begin, created_at_max: shopDay.end, limit: '250' });
       const res = await netRequest({ method: 'GET', url: `https://${shopifyShopDomain(cred.shopDomain) || 'invalid.myshopify.com.invalid'}/admin/api/2024-01/orders.json?${params}`, headers: { 'X-Shopify-Access-Token': cred.accessToken } });
       const orders = res.body?.orders || [];
       let totalNet = 0, tipCents = 0, discountCents = 0, nonTaxable = 0;

@@ -15,6 +15,8 @@ const root = path.resolve(__dirname, '../../../..');
 const APP = fs.readFileSync(path.join(root, 'src/App.jsx'), 'utf8');
 const FEATURES = fs.readFileSync(path.join(root, 'src/config/features.js'), 'utf8');
 const DB = fs.readFileSync(path.join(root, 'src/db/database.js'), 'utf8');
+// The chart of accounts is seeded by the migrations, which live in one file.
+const MIGRATIONS_SRC = fs.readFileSync(path.join(root, 'src/db/migrations.js'), 'utf8');
 const CALC = fs.readFileSync(path.join(root, 'src/utils/calculations.js'), 'utf8');
 
 describe('FUP-001 exemption in generated invoices', () => {
@@ -51,7 +53,7 @@ describe('FUP-003 default GL accounts', () => {
     const block = APP.slice(APP.indexOf('const DEFAULT_GL_ACCOUNTS={'), APP.indexOf('};', APP.indexOf('const DEFAULT_GL_ACCOUNTS={')));
     const nums = [...block.matchAll(/:"(\d{4})"/g)].map((m) => m[1]);
     expect(nums.length).toBeGreaterThan(15);
-    for (const n of new Set(nums)) expect(DB, n).toMatch(new RegExp(`'${n}'`));
+    for (const n of new Set(nums)) expect(MIGRATIONS_SRC, n).toMatch(new RegExp(`'${n}'`));
   });
 });
 

@@ -1,5 +1,15 @@
-// BalanceIQ - Schema Migrations (extracted from database.js)
-// No Electron dependency - safe to import in Node tests and in main process.
+// BalanceIQ - Schema Migrations.
+// No Electron dependency - safe to import in Node tests and in the main process.
+//
+// This is the only list. database.js runs it (its own runMigrations adds the
+// log lines and the backup taken before an upgrade) and the tests build their
+// databases from it, so a test can never pass on a schema no customer has.
+// There used to be a second copy in database.js; the two had drifted apart
+// (account names without accents, empty reminder texts in the test copy).
+// The text kept here is the one customers' databases received.
+//
+// Rules: never edit a migration that has shipped, never renumber, and add a new
+// table or column as a new migration at the end.
 
 const MIGRATIONS = [
   {
@@ -54,6 +64,7 @@ const MIGRATIONS = [
     version: 5,
     description: 'Global search - FTS5 indexes for ingredients + forecast_products + search_history table',
     up: (database) => {
+      // FTS5 virtual tables (shadow indexes - real data stays in source tables)
       database.prepare(`CREATE VIRTUAL TABLE IF NOT EXISTS fts_ingredients USING fts5(
         name_fr, name_en, category,
         content='ingredients', content_rowid='id'
@@ -63,11 +74,13 @@ const MIGRATIONS = [
         content='forecast_products', content_rowid='id'
       )`).run();
 
+      // Populate FTS5 from existing rows (one-time, ignore if empty)
       try { database.prepare(`INSERT INTO fts_ingredients(rowid, name_fr, name_en, category)
         SELECT id, name_fr, COALESCE(name_en,''), COALESCE(category,'') FROM ingredients`).run(); } catch(_) {}
       try { database.prepare(`INSERT INTO fts_forecast_products(rowid, name, category)
         SELECT id, name, COALESCE(category,'') FROM forecast_products`).run(); } catch(_) {}
 
+      // Sync triggers - ingredients
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_ing_insert AFTER INSERT ON ingredients BEGIN
         INSERT INTO fts_ingredients(rowid, name_fr, name_en, category)
         VALUES (new.id, new.name_fr, COALESCE(new.name_en,''), COALESCE(new.category,''));
@@ -80,6 +93,7 @@ const MIGRATIONS = [
         DELETE FROM fts_ingredients WHERE rowid=old.id;
       END`).run();
 
+      // Sync triggers - forecast_products
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_insert AFTER INSERT ON forecast_products BEGIN
         INSERT INTO fts_forecast_products(rowid, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
       END`).run();
@@ -90,6 +104,7 @@ const MIGRATIONS = [
         DELETE FROM fts_forecast_products WHERE rowid=old.id;
       END`).run();
 
+      // Search history (last 20 queries with their result destination)
       database.prepare(`CREATE TABLE IF NOT EXISTS search_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         query TEXT NOT NULL,
@@ -101,8 +116,9 @@ const MIGRATIONS = [
   },
   {
     version: 6,
-    description: 'Rebuild FTS5 tables with unicode61 tokenizer for accent-insensitive French search',
+    description: 'Rebuild FTS5 tables with unicode61 tokenizer for accent-insensitive French search (été→ete, caïsse→caisse)',
     up: (database) => {
+      // Drop old tables and triggers created without the unicode61 tokenizer
       database.prepare(`DROP TRIGGER IF EXISTS fts_ing_insert`).run();
       database.prepare(`DROP TRIGGER IF EXISTS fts_ing_update`).run();
       database.prepare(`DROP TRIGGER IF EXISTS fts_ing_delete`).run();
@@ -112,6 +128,8 @@ const MIGRATIONS = [
       database.prepare(`DROP TABLE IF EXISTS fts_ingredients`).run();
       database.prepare(`DROP TABLE IF EXISTS fts_forecast_products`).run();
 
+      // Recreate with unicode61 - remove_diacritics=1 is the default, so
+      // "ete" matches "été", "caisse" matches "caïsse", etc.
       database.prepare(`CREATE VIRTUAL TABLE IF NOT EXISTS fts_ingredients USING fts5(
         name_fr, name_en, category,
         content='ingredients', content_rowid='id',
@@ -123,11 +141,13 @@ const MIGRATIONS = [
         tokenize='unicode61'
       )`).run();
 
+      // Repopulate from existing data
       try { database.prepare(`INSERT INTO fts_ingredients(rowid, name_fr, name_en, category)
         SELECT id, name_fr, COALESCE(name_en,''), COALESCE(category,'') FROM ingredients`).run(); } catch(_) {}
       try { database.prepare(`INSERT INTO fts_forecast_products(rowid, name, category)
         SELECT id, name, COALESCE(category,'') FROM forecast_products`).run(); } catch(_) {}
 
+      // Recreate sync triggers - ingredients
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_ing_insert AFTER INSERT ON ingredients BEGIN
         INSERT INTO fts_ingredients(rowid, name_fr, name_en, category)
         VALUES (new.id, new.name_fr, COALESCE(new.name_en,''), COALESCE(new.category,''));
@@ -140,8 +160,9 @@ const MIGRATIONS = [
         DELETE FROM fts_ingredients WHERE rowid=old.id;
       END`).run();
 
+      // Recreate sync triggers - forecast_products
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_insert AFTER INSERT ON forecast_products BEGIN
-        INSERT INTO fts_forecast_products(fp_id, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
+        INSERT INTO fts_forecast_products(rowid, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
       END`).run();
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_update AFTER UPDATE ON forecast_products BEGIN
         UPDATE fts_forecast_products SET name=new.name, category=COALESCE(new.category,'') WHERE rowid=old.id;
@@ -149,141 +170,6 @@ const MIGRATIONS = [
       database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_delete AFTER DELETE ON forecast_products BEGIN
         DELETE FROM fts_forecast_products WHERE rowid=old.id;
       END`).run();
-    },
-  },
-  {
-    version: 7,
-    description: 'Fix FTS5 forecast_products - UUID ids cannot be FTS5 rowids; switch to standalone table with fp_id column',
-    up: (database) => {
-      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_insert`).run();
-      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_update`).run();
-      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_delete`).run();
-      database.prepare(`DROP TABLE IF EXISTS fts_forecast_products`).run();
-
-      database.prepare(`CREATE VIRTUAL TABLE IF NOT EXISTS fts_forecast_products USING fts5(
-        fp_id UNINDEXED, name, category, tokenize='unicode61'
-      )`).run();
-
-      try {
-        database.prepare(`INSERT INTO fts_forecast_products(fp_id, name, category)
-          SELECT id, name, COALESCE(category,'') FROM forecast_products`).run();
-      } catch(_) {}
-
-      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_insert AFTER INSERT ON forecast_products BEGIN
-        INSERT INTO fts_forecast_products(fp_id, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
-      END`).run();
-      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_update AFTER UPDATE ON forecast_products BEGIN
-        INSERT INTO fts_forecast_products(fts_forecast_products, rowid, fp_id, name, category)
-          SELECT 'delete', rowid, fp_id, name, category FROM fts_forecast_products WHERE fp_id=old.id LIMIT 1;
-        INSERT INTO fts_forecast_products(fp_id, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
-      END`).run();
-      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_delete AFTER DELETE ON forecast_products BEGIN
-        INSERT INTO fts_forecast_products(fts_forecast_products, rowid, fp_id, name, category)
-          SELECT 'delete', rowid, fp_id, name, category FROM fts_forecast_products WHERE fp_id=old.id LIMIT 1;
-      END`).run();
-    },
-  },
-  {
-    version: 8,
-    description: 'Chart of Accounts (Plan comptable) - Sprint 1 Accounting Suite',
-    up: (database) => {
-      database.prepare(`CREATE TABLE IF NOT EXISTS chart_of_accounts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        account_number TEXT UNIQUE NOT NULL,
-        name_fr TEXT NOT NULL,
-        name_en TEXT NOT NULL,
-        type TEXT NOT NULL,
-        parent_account_id INTEGER,
-        is_contra INTEGER DEFAULT 0,
-        is_archived INTEGER DEFAULT 0,
-        is_system INTEGER DEFAULT 0,
-        is_simplified INTEGER DEFAULT 0,
-        tax_hint TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`).run();
-      database.prepare(`CREATE INDEX IF NOT EXISTS idx_coa_number ON chart_of_accounts(account_number)`).run();
-      database.prepare(`CREATE INDEX IF NOT EXISTS idx_coa_type ON chart_of_accounts(type)`).run();
-
-      const ins = database.prepare(`INSERT OR IGNORE INTO chart_of_accounts
-        (account_number, name_fr, name_en, type, is_contra, is_simplified, is_system, tax_hint)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)`);
-
-      const seed = [
-        ['1010','Encaisse (banque operation)','Cash (operating bank account)','asset',0,1,null],
-        ['1020','Encaisse (banque epargne)','Cash (savings account)','asset',0,0,null],
-        ['1030','Petite caisse','Petty cash','asset',0,0,null],
-        ['1100','Comptes clients','Accounts receivable','asset',0,1,null],
-        ['1110','Provision pour creances douteuses','Allowance for doubtful accounts','asset',1,0,null],
-        ['1200','Stock de marchandises','Merchandise inventory','asset',0,1,null],
-        ['1210','Stock de nourriture et boissons','Food and beverage inventory','asset',0,0,null],
-        ['1300','Frais payes davance','Prepaid expenses','asset',0,0,null],
-        ['1400','TPS a recevoir (CTI)','GST receivable (ITC)','asset',0,1,'tps'],
-        ['1410','TVQ a recevoir (RTI)','QST receivable (ITR)','asset',0,1,'tvq'],
-        ['1500','Equipement de cuisine','Kitchen equipment','asset',0,1,null],
-        ['1510','Amortissement cumule - equipement','Accumulated depreciation - equipment','asset',1,0,null],
-        ['1520','Ameliorations locatives','Leasehold improvements','asset',0,0,null],
-        ['1530','Amortissement cumule - ameliorations','Accumulated depreciation - improvements','asset',1,0,null],
-        ['1540','Mobilier et agencements','Furniture and fixtures','asset',0,0,null],
-        ['1550','Amortissement cumule - mobilier','Accumulated depreciation - furniture','asset',1,0,null],
-        ['1560','Vehicules','Vehicles','asset',0,0,null],
-        ['1570','Amortissement cumule - vehicules','Accumulated depreciation - vehicles','asset',1,0,null],
-        ['2010','Comptes fournisseurs','Accounts payable','liability',0,1,null],
-        ['2100','TPS a payer','GST payable','liability',0,1,'tps'],
-        ['2110','TVQ a payer','QST payable','liability',0,1,'tvq'],
-        ['2120','Retenues a la source (salaires)','Payroll withholdings','liability',0,0,null],
-        ['2130','Cotisations employeur a payer','Employer contributions payable','liability',0,0,null],
-        ['2200','Marge de credit','Line of credit','liability',0,0,null],
-        ['2210','Carte de credit','Credit card','liability',0,1,null],
-        ['2300','Emprunts a court terme','Short-term loans','liability',0,0,null],
-        ['2400','Emprunts a long terme','Long-term loans','liability',0,0,null],
-        ['2500','Depots de clients (acomptes)','Customer deposits (deposits)','liability',0,0,null],
-        ['3000','Capital-actions','Share capital','equity',0,1,null],
-        ['3100','Benefices non repartis','Retained earnings','equity',0,1,null],
-        ['3200','Prelevements du proprietaire','Owner drawings','equity',0,0,null],
-        ['3300','Mises de fonds du proprietaire','Owner contributions','equity',0,0,null],
-        ['4000','Ventes - repas','Sales - meals','revenue',0,1,null],
-        ['4010','Ventes - boissons','Sales - beverages','revenue',0,0,null],
-        ['4020','Ventes - livraisons (brut)','Sales - delivery (gross)','revenue',0,1,null],
-        ['4030','Ventes - alcool','Sales - alcohol','revenue',0,0,null],
-        ['4040','Autres revenus','Other revenue','revenue',0,0,null],
-        ['4100','Remises et remboursements','Sales returns and allowances','revenue',1,0,null],
-        ['5000','Achats - nourriture','Purchases - food','cogs',0,1,'both'],
-        ['5010','Achats - boissons non alcoolisees','Purchases - non-alcoholic beverages','cogs',0,0,'both'],
-        ['5020','Achats - alcool','Purchases - alcohol','cogs',0,0,'both'],
-        ['5030','Emballages et fournitures','Packaging and supplies','cogs',0,0,'both'],
-        ['5040','Commissions - livraisons','Delivery commissions (DoorDash, Uber, Skip)','cogs',0,1,'both'],
-        ['5100','Variation du stock','Inventory change (period adjustment)','cogs',0,0,null],
-        ['6000','Salaires et avantages (production)','Wages and benefits (production)','expense',0,1,null],
-        ['6010','Salaires et avantages (administration)','Wages and benefits (administration)','expense',0,0,null],
-        ['6020','CNESST','CNESST (workers compensation)','expense',0,0,null],
-        ['6030','Avantages sociaux','Employee benefits','expense',0,0,null],
-        ['6100','Loyer','Rent','expense',0,1,'both'],
-        ['6110','Hydro-Quebec','Hydro-Quebec (electricity)','expense',0,1,'both'],
-        ['6120','Gaz naturel','Natural gas','expense',0,1,'both'],
-        ['6130','Telecommunications','Telecommunications','expense',0,0,'both'],
-        ['6140','Internet','Internet','expense',0,0,'both'],
-        ['6200','Entretien et reparations - equipement','Equipment maintenance and repairs','expense',0,1,'both'],
-        ['6210','Entretien et reparations - batiment','Building maintenance and repairs','expense',0,0,'both'],
-        ['6220','Nettoyage et buanderie','Cleaning and laundry','expense',0,0,'both'],
-        ['6300','Publicite et marketing','Advertising and marketing','expense',0,1,'both'],
-        ['6310','Cartes-cadeaux et promotions','Gift cards and promotions','expense',0,0,'both'],
-        ['6400','Frais bancaires','Bank charges','expense',0,1,null],
-        ['6410','Frais de cartes de credit (merchant)','Merchant credit card fees','expense',0,0,null],
-        ['6420','Interets payes','Interest paid','expense',0,0,null],
-        ['6500','Assurances','Insurance','expense',0,1,null],
-        ['6510','Permis et licences','Permits and licences','expense',0,0,'both'],
-        ['6520','Honoraires professionnels','Professional fees (accountant, lawyer)','expense',0,0,'both'],
-        ['6530','Frais informatiques et logiciels','IT and software expenses','expense',0,0,'both'],
-        ['6600','Fournitures de bureau','Office supplies','expense',0,0,'both'],
-        ['6610','Fournitures dexploitation','Operating supplies','expense',0,0,'both'],
-        ['6700','Amortissement','Depreciation','expense',0,0,null],
-        ['6800','Deplacements et representation','Travel and entertainment','expense',0,0,'both'],
-        ['6900','Divers','Miscellaneous','expense',0,1,'both'],
-      ];
-
-      database.transaction(() => {
-        for (const row of seed) ins.run(...row);
-      })();
     },
   },
   {
@@ -356,6 +242,8 @@ const MIGRATIONS = [
       database.prepare(`CREATE INDEX IF NOT EXISTS idx_jl_entry   ON journal_lines(entry_id)`).run();
       database.prepare(`CREATE INDEX IF NOT EXISTS idx_jl_account ON journal_lines(account_id, entry_id)`).run();
 
+      // Trigger: reject any INSERT/UPDATE that would produce an imbalanced posted entry.
+      // The application layer validates first; this is the safety net.
       database.prepare(`
         CREATE TRIGGER IF NOT EXISTS trg_je_balance_insert
         AFTER INSERT ON journal_lines
@@ -368,10 +256,152 @@ const MIGRATIONS = [
               SELECT ABS(SUM(debit_cents) - SUM(credit_cents))
               FROM journal_lines WHERE entry_id = NEW.entry_id
             ) > 0
-            THEN RAISE(ABORT, 'Ecriture desequilibree: total debit != total credit')
+            THEN RAISE(ABORT, 'Écriture déséquilibrée: total débit ≠ total crédit')
           END;
         END
       `).run();
+    },
+  },
+  {
+    version: 8,
+    description: 'Chart of Accounts (Plan comptable) - Sprint 1 Accounting Suite',
+    up: (database) => {
+      database.prepare(`CREATE TABLE IF NOT EXISTS chart_of_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_number TEXT UNIQUE NOT NULL,
+        name_fr TEXT NOT NULL,
+        name_en TEXT NOT NULL,
+        type TEXT NOT NULL,
+        parent_account_id INTEGER,
+        is_contra INTEGER DEFAULT 0,
+        is_archived INTEGER DEFAULT 0,
+        is_system INTEGER DEFAULT 0,
+        is_simplified INTEGER DEFAULT 0,
+        tax_hint TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`).run();
+      database.prepare(`CREATE INDEX IF NOT EXISTS idx_coa_number ON chart_of_accounts(account_number)`).run();
+      database.prepare(`CREATE INDEX IF NOT EXISTS idx_coa_type ON chart_of_accounts(type)`).run();
+
+      // Seed all 70+ accounts. Columns: account_number, name_fr, name_en, type, is_contra, is_simplified, tax_hint
+      const ins = database.prepare(`INSERT OR IGNORE INTO chart_of_accounts
+        (account_number, name_fr, name_en, type, is_contra, is_simplified, is_system, tax_hint)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)`);
+
+      const seed = [
+        // ── ACTIFS (assets) ──────────────────────────────────────────────────
+        ['1010','Encaisse (banque opération)','Cash (operating bank account)','asset',0,1,null],
+        ['1020','Encaisse (banque épargne)','Cash (savings account)','asset',0,0,null],
+        ['1030','Petite caisse','Petty cash','asset',0,0,null],
+        ['1100','Comptes clients','Accounts receivable','asset',0,1,null],
+        ['1110','Provision pour créances douteuses','Allowance for doubtful accounts','asset',1,0,null],
+        ['1200','Stock de marchandises','Merchandise inventory','asset',0,1,null],
+        ['1210','Stock de nourriture et boissons','Food and beverage inventory','asset',0,0,null],
+        ['1300','Frais payés d\'avance','Prepaid expenses','asset',0,0,null],
+        ['1400','TPS à recevoir (CTI)','GST receivable (ITC)','asset',0,1,'tps'],
+        ['1410','TVQ à recevoir (RTI)','QST receivable (ITR)','asset',0,1,'tvq'],
+        ['1500','Équipement de cuisine','Kitchen equipment','asset',0,1,null],
+        ['1510','Amortissement cumulé - équipement','Accumulated depreciation - equipment','asset',1,0,null],
+        ['1520','Améliorations locatives','Leasehold improvements','asset',0,0,null],
+        ['1530','Amortissement cumulé - améliorations','Accumulated depreciation - improvements','asset',1,0,null],
+        ['1540','Mobilier et agencements','Furniture and fixtures','asset',0,0,null],
+        ['1550','Amortissement cumulé - mobilier','Accumulated depreciation - furniture','asset',1,0,null],
+        ['1560','Véhicules','Vehicles','asset',0,0,null],
+        ['1570','Amortissement cumulé - véhicules','Accumulated depreciation - vehicles','asset',1,0,null],
+        // ── PASSIFS (liabilities) ────────────────────────────────────────────
+        ['2010','Comptes fournisseurs','Accounts payable','liability',0,1,null],
+        ['2100','TPS à payer','GST payable','liability',0,1,'tps'],
+        ['2110','TVQ à payer','QST payable','liability',0,1,'tvq'],
+        ['2120','Retenues à la source (salaires)','Payroll withholdings','liability',0,0,null],
+        ['2130','Cotisations employeur à payer','Employer contributions payable','liability',0,0,null],
+        ['2200','Marge de crédit','Line of credit','liability',0,0,null],
+        ['2210','Carte de crédit','Credit card','liability',0,1,null],
+        ['2300','Emprunts à court terme','Short-term loans','liability',0,0,null],
+        ['2400','Emprunts à long terme','Long-term loans','liability',0,0,null],
+        ['2500','Dépôts de clients (acomptes)','Customer deposits (deposits)','liability',0,0,null],
+        // ── CAPITAUX PROPRES (equity) ─────────────────────────────────────────
+        ['3000','Capital-actions','Share capital','equity',0,1,null],
+        ['3100','Bénéfices non répartis','Retained earnings','equity',0,1,null],
+        ['3200','Prélèvements du propriétaire','Owner drawings','equity',0,0,null],
+        ['3300','Mises de fonds du propriétaire','Owner contributions','equity',0,0,null],
+        // ── REVENUS (revenue) ────────────────────────────────────────────────
+        ['4000','Ventes - repas','Sales - meals','revenue',0,1,null],
+        ['4010','Ventes - boissons','Sales - beverages','revenue',0,0,null],
+        ['4020','Ventes - livraisons (brut)','Sales - delivery (gross)','revenue',0,1,null],
+        ['4030','Ventes - alcool','Sales - alcohol','revenue',0,0,null],
+        ['4040','Autres revenus','Other revenue','revenue',0,0,null],
+        ['4100','Remises et remboursements','Sales returns and allowances','revenue',1,0,null],
+        // ── COÛT DES MARCHANDISES VENDUES (cogs) ─────────────────────────────
+        ['5000','Achats - nourriture','Purchases - food','cogs',0,1,'both'],
+        ['5010','Achats - boissons non alcoolisées','Purchases - non-alcoholic beverages','cogs',0,0,'both'],
+        ['5020','Achats - alcool','Purchases - alcohol','cogs',0,0,'both'],
+        ['5030','Emballages et fournitures','Packaging and supplies','cogs',0,0,'both'],
+        ['5040','Commissions - livraisons','Delivery commissions (DoorDash, Uber, Skip)','cogs',0,1,'both'],
+        ['5100','Variation du stock','Inventory change (period adjustment)','cogs',0,0,null],
+        // ── FRAIS D\'EXPLOITATION (expense) ──────────────────────────────────
+        ['6000','Salaires et avantages (production)','Wages and benefits (production)','expense',0,1,null],
+        ['6010','Salaires et avantages (administration)','Wages and benefits (administration)','expense',0,0,null],
+        ['6020','CNESST','CNESST (workers\' compensation)','expense',0,0,null],
+        ['6030','Avantages sociaux','Employee benefits','expense',0,0,null],
+        ['6100','Loyer','Rent','expense',0,1,'both'],
+        ['6110','Hydro-Québec','Hydro-Quebec (electricity)','expense',0,1,'both'],
+        ['6120','Gaz naturel','Natural gas','expense',0,1,'both'],
+        ['6130','Télécommunications','Telecommunications','expense',0,0,'both'],
+        ['6140','Internet','Internet','expense',0,0,'both'],
+        ['6200','Entretien et réparations - équipement','Equipment maintenance and repairs','expense',0,1,'both'],
+        ['6210','Entretien et réparations - bâtiment','Building maintenance and repairs','expense',0,0,'both'],
+        ['6220','Nettoyage et buanderie','Cleaning and laundry','expense',0,0,'both'],
+        ['6300','Publicité et marketing','Advertising and marketing','expense',0,1,'both'],
+        ['6310','Cartes-cadeaux et promotions','Gift cards and promotions','expense',0,0,'both'],
+        ['6400','Frais bancaires','Bank charges','expense',0,1,null],
+        ['6410','Frais de cartes de crédit (merchant)','Merchant credit card fees','expense',0,0,null],
+        ['6420','Intérêts payés','Interest paid','expense',0,0,null],
+        ['6500','Assurances','Insurance','expense',0,1,null],
+        ['6510','Permis et licences','Permits and licences','expense',0,0,'both'],
+        ['6520','Honoraires professionnels','Professional fees (accountant, lawyer)','expense',0,0,'both'],
+        ['6530','Frais informatiques et logiciels','IT and software expenses','expense',0,0,'both'],
+        ['6600','Fournitures de bureau','Office supplies','expense',0,0,'both'],
+        ['6610','Fournitures d\'exploitation','Operating supplies','expense',0,0,'both'],
+        ['6700','Amortissement','Depreciation','expense',0,0,null],
+        ['6800','Déplacements et représentation','Travel and entertainment','expense',0,0,'both'],
+        ['6900','Divers','Miscellaneous','expense',0,1,'both'],
+      ];
+
+      database.transaction(() => {
+        for (const row of seed) ins.run(...row);
+      })();
+    },
+  },
+  {
+    version: 7,
+    description: 'Fix FTS5 forecast_products - UUID ids cannot be FTS5 rowids; switch to standalone table with fp_id column',
+    up: (database) => {
+      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_insert`).run();
+      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_update`).run();
+      database.prepare(`DROP TRIGGER IF EXISTS fts_fp_delete`).run();
+      database.prepare(`DROP TABLE IF EXISTS fts_forecast_products`).run();
+
+      database.prepare(`CREATE VIRTUAL TABLE IF NOT EXISTS fts_forecast_products USING fts5(
+        fp_id UNINDEXED, name, category, tokenize='unicode61'
+      )`).run();
+
+      try {
+        database.prepare(`INSERT INTO fts_forecast_products(fp_id, name, category)
+          SELECT id, name, COALESCE(category,'') FROM forecast_products`).run();
+      } catch(_) {}
+
+      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_insert AFTER INSERT ON forecast_products BEGIN
+        INSERT INTO fts_forecast_products(fp_id, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
+      END`).run();
+      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_update AFTER UPDATE ON forecast_products BEGIN
+        INSERT INTO fts_forecast_products(fts_forecast_products, rowid, fp_id, name, category)
+          SELECT 'delete', rowid, fp_id, name, category FROM fts_forecast_products WHERE fp_id=old.id LIMIT 1;
+        INSERT INTO fts_forecast_products(fp_id, name, category) VALUES (new.id, new.name, COALESCE(new.category,''));
+      END`).run();
+      database.prepare(`CREATE TRIGGER IF NOT EXISTS fts_fp_delete AFTER DELETE ON forecast_products BEGIN
+        INSERT INTO fts_forecast_products(fts_forecast_products, rowid, fp_id, name, category)
+          SELECT 'delete', rowid, fp_id, name, category FROM fts_forecast_products WHERE fp_id=old.id LIMIT 1;
+      END`).run();
     },
   },
   {
@@ -442,120 +472,10 @@ const MIGRATIONS = [
     },
   },
   {
-    version: 12,
-    description: 'Balance Sheet + AP Tracking + CCA Depreciation - Sprint 6 Accounting Suite',
-    up: (database) => {
-      // Supplier bills - new relational table (bills were previously in kv_store JSON)
-      database.prepare(`CREATE TABLE IF NOT EXISTS supplier_bills (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        month_key TEXT NOT NULL,
-        supplier_name TEXT NOT NULL,
-        category TEXT,
-        amount REAL NOT NULL,
-        bill_date TEXT,
-        note TEXT DEFAULT '',
-        bill_id TEXT UNIQUE,
-        amount_before_tax REAL,
-        tps_paid REAL DEFAULT 0,
-        tvq_paid REAL DEFAULT 0,
-        tax_profile_id INTEGER,
-        coa_account_id INTEGER,
-        business_use_pct REAL DEFAULT 100.0,
-        vault_document_id INTEGER,
-        journal_entry_id INTEGER,
-        invoice_number TEXT,
-        due_date TEXT,
-        paid INTEGER DEFAULT 0,
-        payment_date TEXT,
-        payment_method TEXT,
-        bank_transaction_id INTEGER,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`).run();
-      database.prepare(`CREATE INDEX IF NOT EXISTS idx_sb_month ON supplier_bills(month_key)`).run();
-      database.prepare(`CREATE INDEX IF NOT EXISTS idx_sb_paid ON supplier_bills(paid, due_date)`).run();
-
-      database.prepare(`CREATE TABLE IF NOT EXISTS supplier_payments (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        supplier_bill_id INTEGER NOT NULL,
-        amount REAL NOT NULL,
-        payment_date TEXT NOT NULL,
-        payment_method TEXT,
-        reference TEXT,
-        notes TEXT,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (supplier_bill_id) REFERENCES supplier_bills(id)
-      )`).run();
-
-      database.prepare(`CREATE TABLE IF NOT EXISTS assets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        coa_account_id INTEGER NOT NULL,
-        cca_class TEXT NOT NULL,
-        acquisition_date TEXT NOT NULL,
-        acquisition_cost REAL NOT NULL,
-        personal_use_pct REAL DEFAULT 0,
-        disposal_date TEXT,
-        disposal_proceeds REAL,
-        notes TEXT,
-        source_document_id INTEGER,
-        is_archived INTEGER DEFAULT 0,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (coa_account_id) REFERENCES chart_of_accounts(id)
-      )`).run();
-
-      database.prepare(`CREATE TABLE IF NOT EXISTS cca_class_rates (
-        class TEXT PRIMARY KEY,
-        rate REAL,
-        method TEXT NOT NULL,
-        description_fr TEXT,
-        description_en TEXT,
-        first_year_rule TEXT,
-        effective_from TEXT,
-        effective_to TEXT
-      )`).run();
-
-      const ins = database.prepare(
-        `INSERT OR IGNORE INTO cca_class_rates (class, rate, method, description_fr, description_en, first_year_rule, effective_from)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      );
-      ins.run('8',  0.20, 'declining',    'Equipement divers (20%)',           'Miscellaneous equipment (20%)',       'half_year', '2024-01-01');
-      ins.run('10', 0.30, 'declining',    'Vehicules automobiles (30%)',        'Automobiles and vehicles (30%)',      'half_year', '2024-01-01');
-      ins.run('12', 1.00, 'full_year',    'Petits outils et uniformes (100%)',  'Small tools and uniforms (100%)',     'full_year', '2024-01-01');
-      ins.run('13', null, 'straight_line','Ameliorations locatives',            'Leasehold improvements',              'pro_rata',  '2024-01-01');
-      ins.run('50', 0.55, 'declining',    'Materiel informatique (55%)',        'Computer equipment (55%)',            'half_year', '2024-01-01');
-
-      database.prepare(`CREATE TABLE IF NOT EXISTS asset_depreciation_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        asset_id INTEGER NOT NULL,
-        fiscal_year INTEGER NOT NULL,
-        ucc_opening REAL NOT NULL,
-        additions REAL DEFAULT 0,
-        disposals REAL DEFAULT 0,
-        cca_claimed REAL NOT NULL,
-        ucc_closing REAL NOT NULL,
-        formula_version TEXT NOT NULL,
-        calculated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (asset_id) REFERENCES assets(id)
-      )`).run();
-      database.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_adl_asset_year ON asset_depreciation_log(asset_id, fiscal_year)`).run();
-
-      database.prepare(`CREATE TABLE IF NOT EXISTS balance_sheet_snapshots (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        snapshot_date TEXT NOT NULL,
-        fiscal_year INTEGER,
-        status TEXT NOT NULL DEFAULT 'draft',
-        data TEXT NOT NULL,
-        total_assets_cents INTEGER,
-        total_liabilities_cents INTEGER,
-        total_equity_cents INTEGER,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-      )`).run();
-    },
-  },
-  {
     version: 11,
     description: 'CTI/RTI Input Tax Credits - Sprint 4 Accounting Suite',
     up: (database) => {
+      // Add tax tracking columns to bank_transactions
       database.prepare(`ALTER TABLE bank_transactions ADD COLUMN tax_claimable INTEGER DEFAULT 0`).run();
       database.prepare(`ALTER TABLE bank_transactions ADD COLUMN suspense_entry_id INTEGER`).run();
 
@@ -598,6 +518,116 @@ const MIGRATIONS = [
         input_snapshot TEXT,
         result REAL NOT NULL,
         calculated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`).run();
+    },
+  },
+  {
+    version: 12,
+    description: 'Balance Sheet + AP Tracking + CCA Depreciation - Sprint 6 Accounting Suite',
+    up: (database) => {
+      database.prepare(`CREATE TABLE IF NOT EXISTS supplier_bills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        month_key TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        category TEXT,
+        amount REAL NOT NULL,
+        bill_date TEXT,
+        note TEXT DEFAULT '',
+        bill_id TEXT UNIQUE,
+        amount_before_tax REAL,
+        tps_paid REAL DEFAULT 0,
+        tvq_paid REAL DEFAULT 0,
+        tax_profile_id INTEGER,
+        coa_account_id INTEGER,
+        business_use_pct REAL DEFAULT 100.0,
+        vault_document_id INTEGER,
+        journal_entry_id INTEGER,
+        invoice_number TEXT,
+        due_date TEXT,
+        paid INTEGER DEFAULT 0,
+        payment_date TEXT,
+        payment_method TEXT,
+        bank_transaction_id INTEGER,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`).run();
+      database.prepare(`CREATE INDEX IF NOT EXISTS idx_sb_month ON supplier_bills(month_key)`).run();
+      database.prepare(`CREATE INDEX IF NOT EXISTS idx_sb_paid  ON supplier_bills(paid, due_date)`).run();
+
+      database.prepare(`CREATE TABLE IF NOT EXISTS supplier_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_bill_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        payment_date TEXT NOT NULL,
+        payment_method TEXT,
+        reference TEXT,
+        notes TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (supplier_bill_id) REFERENCES supplier_bills(id)
+      )`).run();
+
+      database.prepare(`CREATE TABLE IF NOT EXISTS assets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        coa_account_id INTEGER NOT NULL,
+        cca_class TEXT NOT NULL,
+        acquisition_date TEXT NOT NULL,
+        acquisition_cost REAL NOT NULL,
+        personal_use_pct REAL DEFAULT 0,
+        disposal_date TEXT,
+        disposal_proceeds REAL,
+        notes TEXT,
+        source_document_id INTEGER,
+        is_archived INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (coa_account_id) REFERENCES chart_of_accounts(id)
+      )`).run();
+
+      database.prepare(`CREATE TABLE IF NOT EXISTS cca_class_rates (
+        class TEXT PRIMARY KEY,
+        rate REAL,
+        method TEXT NOT NULL,
+        description_fr TEXT,
+        description_en TEXT,
+        first_year_rule TEXT,
+        effective_from TEXT,
+        effective_to TEXT
+      )`).run();
+
+      const ccaIns = database.prepare(
+        `INSERT OR IGNORE INTO cca_class_rates (class, rate, method, description_fr, description_en, first_year_rule, effective_from)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      ccaIns.run('8',  0.20, 'declining',    'Equipement divers (20%)',           'Miscellaneous equipment (20%)',  'half_year', '2024-01-01');
+      ccaIns.run('10', 0.30, 'declining',    'Vehicules automobiles (30%)',        'Automobiles and vehicles (30%)', 'half_year', '2024-01-01');
+      ccaIns.run('12', 1.00, 'full_year',    'Petits outils et uniformes (100%)',  'Small tools and uniforms (100%)','full_year', '2024-01-01');
+      ccaIns.run('13', null, 'straight_line','Ameliorations locatives',            'Leasehold improvements',         'pro_rata',  '2024-01-01');
+      ccaIns.run('50', 0.55, 'declining',    'Materiel informatique (55%)',        'Computer equipment (55%)',       'half_year', '2024-01-01');
+
+      database.prepare(`CREATE TABLE IF NOT EXISTS asset_depreciation_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        asset_id INTEGER NOT NULL,
+        fiscal_year INTEGER NOT NULL,
+        ucc_opening REAL NOT NULL,
+        additions REAL DEFAULT 0,
+        disposals REAL DEFAULT 0,
+        cca_claimed REAL NOT NULL,
+        ucc_closing REAL NOT NULL,
+        formula_version TEXT NOT NULL,
+        calculated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (asset_id) REFERENCES assets(id)
+      )`).run();
+      database.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_adl_asset_year ON asset_depreciation_log(asset_id, fiscal_year)`).run();
+
+      database.prepare(`CREATE TABLE IF NOT EXISTS balance_sheet_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        snapshot_date TEXT NOT NULL,
+        fiscal_year INTEGER,
+        status TEXT NOT NULL DEFAULT 'draft',
+        data TEXT NOT NULL,
+        total_assets_cents INTEGER,
+        total_liabilities_cents INTEGER,
+        total_equity_cents INTEGER,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
       )`).run();
     },
   },
@@ -722,15 +752,26 @@ const MIGRATIONS = [
       )`).run();
       database.prepare(`CREATE INDEX IF NOT EXISTS idx_ds_commande ON deposit_schedules(commande_id)`).run();
 
+      // Seed the default 5-step reminder ladder
       const ladderId = database.prepare(
-        `INSERT INTO reminder_ladder (name, is_default, is_active) VALUES ('Defaut', 1, 1)`
+        `INSERT INTO reminder_ladder (name, is_default, is_active) VALUES ('Défaut', 1, 1)`
       ).run().lastInsertRowid;
       const steps = [
-        { days: 3,  sfr: 'Rappel amical - Facture {numero}',         sen: 'Friendly reminder - Invoice {numero}',        bfr: '', ben: '' },
-        { days: 7,  sfr: 'Rappel ferme - Facture {numero}',          sen: 'Payment reminder - Invoice {numero}',         bfr: '', ben: '' },
-        { days: 14, sfr: 'Compte en retard - Facture {numero}',      sen: 'Past due - Invoice {numero}',                 bfr: '', ben: '' },
-        { days: 30, sfr: 'Dernier avis - Facture {numero}',          sen: 'Final notice - Invoice {numero}',             bfr: '', ben: '' },
-        { days: 60, sfr: 'Mise en demeure - Facture {numero}',       sen: 'Collection notice - Invoice {numero}',        bfr: '', ben: '' },
+        { days: 3,  sfr: 'Rappel amical - Facture {numero}',          sen: 'Friendly reminder - Invoice {numero}',
+          bfr: 'Bonjour {client_name},\n\nNous vous rappelons que la facture {numero} d\'un montant de {amount_due} est due depuis {days_overdue} jour(s).\n\nMerci de votre règlement rapide.\n\n{company_name}',
+          ben: 'Hello {client_name},\n\nThis is a friendly reminder that invoice {numero} for {amount_due} has been due for {days_overdue} day(s).\n\nThank you for your prompt payment.\n\n{company_name}' },
+        { days: 7,  sfr: 'Rappel ferme - Facture {numero}',           sen: 'Payment reminder - Invoice {numero}',
+          bfr: 'Bonjour {client_name},\n\nNous n\'avons pas encore reçu le paiement de la facture {numero} ({amount_due}), maintenant en retard de {days_overdue} jour(s).\n\nVeuillez procéder au paiement dès que possible.\n\n{company_name}',
+          ben: 'Hello {client_name},\n\nWe have not yet received payment for invoice {numero} ({amount_due}), now {days_overdue} day(s) overdue.\n\nPlease arrange payment at your earliest convenience.\n\n{company_name}' },
+        { days: 14, sfr: 'Compte en retard - Facture {numero}',       sen: 'Past due - Invoice {numero}',
+          bfr: 'Bonjour {client_name},\n\nLa facture {numero} ({amount_due}) est maintenant en retard de {days_overdue} jours. Des intérêts peuvent s\'appliquer conformément à nos conditions.\n\nCommuniquez avec nous pour régulariser la situation.\n\n{company_name}',
+          ben: 'Hello {client_name},\n\nInvoice {numero} ({amount_due}) is now {days_overdue} days past due. Interest charges may apply per our terms.\n\nPlease contact us to resolve this matter.\n\n{company_name}' },
+        { days: 30, sfr: 'Dernier avis - Facture {numero}',           sen: 'Final notice - Invoice {numero}',
+          bfr: 'Bonjour {client_name},\n\nCeci est un dernier avis concernant la facture {numero} ({amount_due}), maintenant en retard de {days_overdue} jours.\n\nSans règlement sous 7 jours, nous devrons transmettre ce dossier à notre service de recouvrement.\n\n{company_name}',
+          ben: 'Hello {client_name},\n\nThis is a final notice regarding invoice {numero} ({amount_due}), now {days_overdue} days past due.\n\nIf payment is not received within 7 days, we will refer this matter to collections.\n\n{company_name}' },
+        { days: 60, sfr: 'Mise en demeure - Facture {numero}',        sen: 'Collection notice - Invoice {numero}',
+          bfr: 'Bonjour {client_name},\n\nMalgré nos rappels précédents, la facture {numero} ({amount_due}) demeure impayée depuis {days_overdue} jours.\n\nCe dossier sera remis à notre service juridique si aucun règlement n\'est effectué d\'ici 5 jours ouvrables.\n\n{company_name}',
+          ben: 'Hello {client_name},\n\nDespite previous notices, invoice {numero} ({amount_due}) remains unpaid for {days_overdue} days.\n\nThis matter will be referred to our legal department if payment is not received within 5 business days.\n\n{company_name}' },
       ];
       const ins = database.prepare(
         `INSERT INTO reminder_steps (ladder_id, days_after_due, subject_fr, subject_en, body_fr, body_en, attach_pdf, include_payment_link)
