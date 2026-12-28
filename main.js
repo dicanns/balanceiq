@@ -12,6 +12,7 @@ if (!app.isPackaged) { try { require('dotenv').config(); } catch(_) {} }
 // Nothing leaves without passing the scrubber.
 const { scrubEvent, scrubBreadcrumb } = require('./src/services/sentryScrub.mjs');
 const { posDayBounds } = require('./src/utils/posDay.mjs');
+const { caaPriceCentsFromHtml, plausiblePumpPrice } = require('./src/utils/gasPrice.mjs');
 function sentryDsn() {
   if (process.env.SENTRY_DSN) return process.env.SENTRY_DSN;
   try {
@@ -1305,32 +1306,12 @@ ipcMain.handle('gas:getPrice', async (event, opts = {}) => {
     }
   } catch (_) { /* fall through */ }
 
-  // ── Step 3: CAA Canada fallback (original scraper - unchanged) ───────────
+  // ── Step 3: CAA Canada fallback (read by src/utils/gasPrice.mjs) ─────────
   try {
-    const cheerio = require('cheerio');
     const buf = await fetchBuffer('https://www.caa.ca/gas-prices/');
-    const html = buf.toString('utf-8');
-    const $ = cheerio.load(html);
-    let priceCents = null;
+    const priceCents = caaPriceCentsFromHtml(buf.toString('utf-8'));
 
-    const primaryText = $('div.national_single_price').first().text().trim();
-    const primaryMatch = primaryText.match(/(\d{2,3}(?:\.\d{1,2})?)\s*\/L/);
-    if (primaryMatch) priceCents = parseFloat(primaryMatch[1]);
-
-    if (!priceCents) {
-      $('[class*="single_price"]').each((_, el) => {
-        if (priceCents) return;
-        const m = $(el).text().match(/(\d{2,3}(?:\.\d{1,2})?)\s*\/L/);
-        if (m) priceCents = parseFloat(m[1]);
-      });
-    }
-
-    if (!priceCents) {
-      const m = html.match(/\b(1[2-9]\d(?:\.\d{1,2})?)\s*\/L/);
-      if (m) priceCents = parseFloat(m[1]);
-    }
-
-    if (priceCents && priceCents > 80 && priceCents < 350) {
+    if (plausiblePumpPrice(priceCents)) {
       const result = {
         price: (priceCents / 100).toFixed(3),
         source: 'CAA Canada (national average - region unknown)',
