@@ -67,6 +67,15 @@ const salesTaxForPeriod = {
         collected_from_register: round2(r.tvqCollectedFromRegister), collected_from_invoices: round2(r.tvqCollectedFromInvoices), collected_from_bank: round2(r.tvqCollectedFromBank),
       }),
       net_owed_total: round2((Number(r.netTpsOwed) || 0) + (Number(r.netTvqOwed) || 0)),
+      // 'ledger' from the day the daily closes are posted to it, 'books' before, 'mixed' when the period holds that day.
+      figures_read_from: r.basis || 'books',
+      // Changes found on returns already filed. They are not in the figures above; the Taxes tab puts them on the next return.
+      changes_in_filed_returns: (r.adjustments || []).map((a) => ({
+        period_start: a.periodStart, period_end: a.periodEnd,
+        gst_net: round2((a.figures.gstCollected - a.figures.gstCredits) / 100),
+        qst_net: round2((a.figures.qstCollected - a.figures.qstCredits) / 100),
+      })),
+      difference_from_ledger: r.tieOut ? { gst: round2(r.tieOut.gstDifference / 100), qst: round2(r.tieOut.qstDifference / 100) } : null,
       taxable_sales: round2(r.supplies),
       bills_counted: Number(r.billCount) || 0,
       bank_lines_counted: Number(r.bankTxCount) || 0,

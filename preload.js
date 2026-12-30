@@ -399,9 +399,10 @@ contextBridge.exposeInMainWorld('api', {
   },
   tax: {
     period: {
-      compute:    (start, end)                => ipcRenderer.invoke('tax:period:compute', start, end),
+      compute:    (start, end, opts)          => ipcRenderer.invoke('tax:period:compute', start, end, opts),
       save:       (data)                      => ipcRenderer.invoke('tax:period:save', data),
       markFiled:  (id, confirmNum, paidAmt)   => ipcRenderer.invoke('tax:period:markFiled', id, confirmNum, paidAmt),
+      settleDifference: (id, note)            => ipcRenderer.invoke('tax:period:settleDifference', id, note),
       list:       ()                          => ipcRenderer.invoke('tax:period:list'),
     },
     registerSalesNear: (date)                 => ipcRenderer.invoke('tax:registerSalesNear', date),

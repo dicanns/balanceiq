@@ -58,6 +58,28 @@ function ensureCloseAccounts(database) {
   }
 }
 
+// The account a filed GST/QST return is closed to. Migration 57 runs it;
+// database.js runs it again when the key is missing (a chart restored from an
+// older backup). Adds only what is absent. Never change what it writes: it is a
+// shipped migration, and src/utils/taxPeriod.mjs (TAX_ACCOUNTS) must agree with it.
+function ensureTaxAccounts(database) {
+  const keyed = (key) => database.prepare(`SELECT id FROM chart_of_accounts WHERE system_key=?`).get(key);
+  const numbered = (n) => database.prepare(`SELECT * FROM chart_of_accounts WHERE account_number=?`).get(n);
+  const added = [
+    ['sales_tax_payable', '2150', 'Taxes de vente nettes à payer', 'Net sales tax payable', 'liability'],
+  ];
+  for (const [key, preferred, fr, en, type] of added) {
+    if (keyed(key)) continue;
+    let number = preferred;
+    while (numbered(number)) number = String(Number(number) + 1);
+    database.prepare(
+      `INSERT INTO chart_of_accounts
+         (account_number, name_fr, name_en, type, is_contra, is_simplified, tax_hint, is_system, system_key)
+       VALUES (?, ?, ?, ?, 0, 0, NULL, 1, ?)`
+    ).run(number, fr, en, type, key);
+  }
+}
+
 const MIGRATIONS = [
   {
     version: 1,
@@ -1867,6 +1889,56 @@ const MIGRATIONS = [
       database.prepare(`CREATE INDEX IF NOT EXISTS idx_cloud_backup_log_started ON cloud_backup_log(started_at)`).run();
     },
   },
+  {
+    version: 57,
+    // Additive: empty columns, a trigger and one account. Rows from an older backup fit as they are.
+    restoreSafe: true,
+    description: 'A GST/QST return that ties to the ledger: a period keeps where its figures came from, the '
+      + 'instalments and rebates typed in, the changes it carried from returns already filed, and the entry '
+      + 'that closed it to "Net sales tax payable". The database refuses a change to any of it once filed.',
+    up: (database) => {
+      const cols = database.prepare(`PRAGMA table_info(tax_periods)`).all().map(c => c.name);
+      if (cols.length) {
+        const add = (name, type) => {
+          if (!cols.includes(name)) database.prepare(`ALTER TABLE tax_periods ADD COLUMN ${name} ${type}`).run();
+        };
+        // 'books' (the method before the ledger held the sales), 'ledger' or 'mixed'.
+        add('basis', 'TEXT');
+        // The calculation the figures were worked out with (taxPeriod.mjs TAX_FORMULA).
+        add('formula', 'TEXT');
+        add('instalment_gst_cents', 'INTEGER NOT NULL DEFAULT 0');
+        add('instalment_qst_cents', 'INTEGER NOT NULL DEFAULT 0');
+        add('rebate_gst_cents', 'INTEGER NOT NULL DEFAULT 0');
+        add('rebate_qst_cents', 'INTEGER NOT NULL DEFAULT 0');
+        // The period's own figures, in cents, before anything carried from another return.
+        add('own_json', 'TEXT');
+        // What this return carried from returns already filed, in cents.
+        add('adjust_json', 'TEXT');
+        // Differences of this (filed) return the owner reported another way. Not frozen.
+        add('settled_json', 'TEXT');
+        database.prepare(`CREATE TRIGGER IF NOT EXISTS tax_periods_filed_frozen_ledger
+          BEFORE UPDATE ON tax_periods
+          FOR EACH ROW WHEN OLD.status = 'filed' AND (
+               NEW.basis                IS NOT OLD.basis
+            OR NEW.formula              IS NOT OLD.formula
+            OR NEW.instalment_gst_cents IS NOT OLD.instalment_gst_cents
+            OR NEW.instalment_qst_cents IS NOT OLD.instalment_qst_cents
+            OR NEW.rebate_gst_cents     IS NOT OLD.rebate_gst_cents
+            OR NEW.rebate_qst_cents     IS NOT OLD.rebate_qst_cents
+            OR NEW.own_json             IS NOT OLD.own_json
+            OR NEW.adjust_json          IS NOT OLD.adjust_json
+            OR NEW.journal_entry_id     IS NOT OLD.journal_entry_id
+          )
+          BEGIN
+            SELECT RAISE(ABORT, 'A filed tax period cannot be changed');
+          END`).run();
+      }
+      const hasChart = database.prepare(
+        `SELECT 1 FROM sqlite_master WHERE type='table' AND name='chart_of_accounts'`
+      ).get();
+      if (hasChart) ensureTaxAccounts(database);
+    },
+  },
 ];
 
 // kv_store keys that hold a whole list of documents, and the kind each one is
@@ -1947,4 +2019,4 @@ function runMigrations(database) {
   }
 }
 
-module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts };
+module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts };

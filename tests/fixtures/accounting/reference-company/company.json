@@ -1,0 +1,2060 @@
+{
+ "name": "Restaurant de référence (entreprise fictive)",
+ "note": "Invented data for tests. No name or figure comes from a real business.",
+ "period": {
+  "start": "2026-01",
+  "end": "2026-03",
+  "firstDay": "2026-01-01",
+  "lastDay": "2026-03-31"
+ },
+ "ledgerStart": "2026-01-01",
+ "days": {
+  "2026-01-02": {
+   "cashes": [
+    {
+     "posVentes": 1200,
+     "posTPS": 60,
+     "posTVQ": 119.7,
+     "interac": 965.79,
+     "finalCash": 613.91,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-03": {
+   "cashes": [
+    {
+     "posVentes": 1237.13,
+     "posTPS": 61.86,
+     "posTVQ": 123.4,
+     "interac": 995.67,
+     "finalCash": 626.72,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-06": {
+   "cashes": [
+    {
+     "posVentes": 1274.26,
+     "posTPS": 63.71,
+     "posTVQ": 127.11,
+     "interac": 1025.56,
+     "finalCash": 636.27,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-07": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 524.56,
+      "posTPS": 26.23,
+      "posTVQ": 52.32,
+      "interac": 422.18,
+      "finalCash": 380.93,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 786.83,
+      "posTPS": 39.34,
+      "posTVQ": 78.49,
+      "interac": 633.26,
+      "finalCash": 471.4,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-01-08": {
+   "cashes": [
+    {
+     "posVentes": 1348.52,
+     "posTPS": 67.43,
+     "posTVQ": 134.51,
+     "interac": 1085.32,
+     "finalCash": 665.14,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-09": {
+   "cashes": [
+    {
+     "posVentes": 1385.65,
+     "posTPS": 69.28,
+     "posTVQ": 138.22,
+     "interac": 1115.21,
+     "finalCash": 679.04,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-10": {
+   "cashes": [
+    {
+     "posVentes": 1422.78,
+     "posTPS": 71.14,
+     "posTVQ": 141.92,
+     "interac": 1145.09,
+     "finalCash": 690.75,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-13": {
+   "cashes": [
+    {
+     "posVentes": 1459.91,
+     "posTPS": 70.75,
+     "posTVQ": 141.14,
+     "interac": 1138.76,
+     "finalCash": 688.04,
+     "float": 200,
+     "posDiscounts": 45
+    }
+   ]
+  },
+  "2026-01-14": {
+   "cashes": [
+    {
+     "posVentes": 1496.04,
+     "posTPS": 74.8,
+     "posTVQ": 149.23,
+     "interac": 1204.05,
+     "finalCash": 716.02,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-15": {
+   "cashes": [
+    {
+     "posVentes": 1533.17,
+     "posTPS": 76.66,
+     "posTVQ": 152.93,
+     "interac": 1233.93,
+     "finalCash": 725.58,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-16": {
+   "cashes": [
+    {
+     "posVentes": 1570.3,
+     "posTPS": 78.52,
+     "posTVQ": 156.64,
+     "interac": 1263.82,
+     "finalCash": 741.64,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-17": {
+   "cashes": [
+    {
+     "posVentes": 1207.43,
+     "posTPS": 60.37,
+     "posTVQ": 120.44,
+     "interac": 971.77,
+     "finalCash": 616.47,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-20": {
+   "cashes": [
+    {
+     "posVentes": 1244.56,
+     "posTPS": 61.05,
+     "posTVQ": 121.8,
+     "interac": 982.74,
+     "finalCash": 621.17,
+     "float": 200,
+     "posRefunds": 23.5
+    }
+   ]
+  },
+  "2026-01-21": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 512.68,
+      "posTPS": 25.63,
+      "posTVQ": 51.14,
+      "interac": 412.62,
+      "finalCash": 376.83,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 769.01,
+      "posTPS": 38.45,
+      "posTVQ": 76.71,
+      "interac": 618.92,
+      "finalCash": 465.25,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-01-22": {
+   "cashes": [
+    {
+     "posVentes": 1318.82,
+     "posTPS": 65.94,
+     "posTVQ": 131.55,
+     "interac": 1061.42,
+     "finalCash": 654.89,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-23": {
+   "cashes": [
+    {
+     "posVentes": 1355.95,
+     "posTPS": 67.8,
+     "posTVQ": 135.26,
+     "interac": 1091.31,
+     "finalCash": 667.7,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-24": {
+   "cashes": [
+    {
+     "posVentes": 1392.08,
+     "posTPS": 69.6,
+     "posTVQ": 138.86,
+     "interac": 1120.38,
+     "finalCash": 678.01,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-27": {
+   "cashes": [
+    {
+     "posVentes": 1429.21,
+     "posTPS": 71.46,
+     "posTVQ": 142.56,
+     "interac": 1150.26,
+     "finalCash": 692.97,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-28": {
+   "cashes": [
+    {
+     "posVentes": 1466.34,
+     "posTPS": 73.32,
+     "posTVQ": 146.27,
+     "interac": 1180.15,
+     "finalCash": 705.78,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-29": {
+   "cashes": [
+    {
+     "posVentes": 1503.47,
+     "posTPS": 75.17,
+     "posTVQ": 149.97,
+     "interac": 1210.03,
+     "finalCash": 718.58,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-30": {
+   "cashes": [
+    {
+     "interac": 804.82,
+     "finalCash": 544.93,
+     "float": 200
+    }
+   ]
+  },
+  "2026-01-31": {
+   "cashes": [
+    {
+     "posVentes": 1577.73,
+     "posTPS": 78.89,
+     "posTVQ": 157.38,
+     "interac": 1269.8,
+     "finalCash": 744.2,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-03": {
+   "cashes": [
+    {
+     "posVentes": 1214.86,
+     "posTPS": 60.74,
+     "posTVQ": 121.18,
+     "interac": 977.75,
+     "finalCash": 619.03,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-04": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 500.8,
+      "posTPS": 25.04,
+      "posTVQ": 49.95,
+      "interac": 403.05,
+      "finalCash": 369.49,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 751.19,
+      "posTPS": 37.56,
+      "posTVQ": 74.93,
+      "interac": 604.58,
+      "finalCash": 459.1,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-02-05": {
+   "cashes": [
+    {
+     "posVentes": 1288.12,
+     "posTPS": 64.41,
+     "posTVQ": 128.49,
+     "interac": 1036.71,
+     "finalCash": 644.31,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-06": {
+   "cashes": [
+    {
+     "posVentes": 1325.25,
+     "posTPS": 63.26,
+     "posTVQ": 126.21,
+     "interac": 1060.3,
+     "finalCash": 654.42,
+     "float": 200,
+     "posNonTaxable": 60
+    }
+   ]
+  },
+  "2026-02-07": {
+   "cashes": [
+    {
+     "posVentes": 1362.38,
+     "posTPS": 68.12,
+     "posTVQ": 135.9,
+     "interac": 1096.48,
+     "finalCash": 669.92,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-10": {
+   "cashes": [
+    {
+     "posVentes": 1399.51,
+     "posTPS": 69.98,
+     "posTVQ": 139.6,
+     "interac": 1126.36,
+     "finalCash": 683.83,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-11": {
+   "cashes": [
+    {
+     "posVentes": 1436.64,
+     "posTPS": 71.83,
+     "posTVQ": 143.3,
+     "interac": 1156.24,
+     "finalCash": 695.53,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-12": {
+   "cashes": [
+    {
+     "posVentes": 1473.77,
+     "posTPS": 73.69,
+     "posTVQ": 147.01,
+     "interac": 1186.13,
+     "finalCash": 708.34,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-13": {
+   "cashes": [
+    {
+     "posVentes": 1510.9,
+     "posTPS": 75.55,
+     "posTVQ": 150.71,
+     "interac": 1111.01,
+     "finalCash": 672.9,
+     "float": 200,
+     "posLivraisons": 150
+    }
+   ]
+  },
+  "2026-02-14": {
+   "cashes": [
+    {
+     "posVentes": 1547.03,
+     "posTPS": 77.35,
+     "posTVQ": 154.32,
+     "interac": 1245.09,
+     "finalCash": 733.61,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-17": {
+   "cashes": [
+    {
+     "posVentes": 1584.16,
+     "posTPS": 79.21,
+     "posTVQ": 158.02,
+     "interac": 1274.97,
+     "finalCash": 746.42,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-18": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 488.52,
+      "posTPS": 24.43,
+      "posTVQ": 48.73,
+      "interac": 393.18,
+      "finalCash": 368.5,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 732.77,
+      "posTPS": 36.64,
+      "posTVQ": 73.09,
+      "interac": 589.75,
+      "finalCash": 452.75,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-02-19": {
+   "cashes": [
+    {
+     "posVentes": 1258.42,
+     "posTPS": 62.92,
+     "posTVQ": 125.53,
+     "interac": 1012.81,
+     "finalCash": 634.06,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-20": {
+   "cashes": [
+    {
+     "posVentes": 1295.55,
+     "posTPS": 64.78,
+     "posTVQ": 129.23,
+     "interac": 1042.69,
+     "finalCash": 646.87,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-21": {
+   "cashes": [
+    {
+     "posVentes": 1332.68,
+     "posTPS": 66.63,
+     "posTVQ": 132.93,
+     "interac": 1072.57,
+     "finalCash": 659.67,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-24": {
+   "cashes": [
+    {
+     "posVentes": 1369.81,
+     "posTPS": 68.49,
+     "posTVQ": 136.64,
+     "interac": 1102.46,
+     "finalCash": 669.23,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-25": {
+   "cashes": [
+    {
+     "posVentes": 1406.94,
+     "posTPS": 70.35,
+     "posTVQ": 140.34,
+     "interac": 1132.34,
+     "finalCash": 686.39,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-26": {
+   "cashes": [
+    {
+     "posVentes": 1443.07,
+     "posTPS": 72.15,
+     "posTVQ": 143.95,
+     "interac": 1161.42,
+     "finalCash": 697.75,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-27": {
+   "cashes": [
+    {
+     "posVentes": 1530.2,
+     "posTPS": 76.51,
+     "posTVQ": 152.64,
+     "interac": 1231.54,
+     "finalCash": 727.81,
+     "float": 200
+    }
+   ]
+  },
+  "2026-02-28": {
+   "cashes": [
+    {
+     "posVentes": 1517.33,
+     "posTPS": 75.87,
+     "posTVQ": 151.35,
+     "interac": 1221.18,
+     "finalCash": 723.37,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-03": {
+   "cashes": [
+    {
+     "posVentes": 1554.46,
+     "posTPS": 77.72,
+     "posTVQ": 155.06,
+     "interac": 1251.07,
+     "finalCash": 736.17,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-04": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 636.64,
+      "posTPS": 31.83,
+      "posTVQ": 63.5,
+      "interac": 512.38,
+      "finalCash": 419.59,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 954.95,
+      "posTPS": 47.75,
+      "posTVQ": 95.26,
+      "interac": 768.57,
+      "finalCash": 529.39,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-03-05": {
+   "cashes": [
+    {
+     "posVentes": 1228.72,
+     "posTPS": 61.44,
+     "posTVQ": 122.56,
+     "interac": 988.9,
+     "finalCash": 620.57,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-06": {
+   "cashes": [
+    {
+     "posVentes": 1265.85,
+     "posTPS": 63.29,
+     "posTVQ": 126.27,
+     "interac": 1018.79,
+     "finalCash": 636.62,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-07": {
+   "cashes": [
+    {
+     "posVentes": 1302.98,
+     "posTPS": 65.15,
+     "posTVQ": 129.97,
+     "interac": 1048.67,
+     "finalCash": 649.43,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-10": {
+   "cashes": [
+    {
+     "posVentes": 1339.11,
+     "posTPS": 66.96,
+     "posTVQ": 133.58,
+     "interac": 1077.76,
+     "finalCash": 661.89,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-11": {
+   "cashes": [
+    {
+     "posVentes": 1376.24,
+     "posTPS": 68.81,
+     "posTVQ": 137.28,
+     "interac": 1107.63,
+     "finalCash": 674.7,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-12": {
+   "cashes": [
+    {
+     "posVentes": 1413.37,
+     "posTPS": 70.67,
+     "posTVQ": 140.98,
+     "interac": 1137.51,
+     "finalCash": 688.61,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-13": {
+   "cashes": [
+    {
+     "posVentes": 1450.5,
+     "posTPS": 72.53,
+     "posTVQ": 144.69,
+     "interac": 1167.4,
+     "finalCash": 700.32,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-14": {
+   "cashes": [
+    {
+     "posVentes": 1487.63,
+     "posTPS": 74.38,
+     "posTVQ": 148.39,
+     "interac": 1197.28,
+     "finalCash": 709.87,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-17": {
+   "cashes": [
+    {
+     "posVentes": 1524.76,
+     "posTPS": 76.24,
+     "posTVQ": 152.09,
+     "interac": 1227.16,
+     "finalCash": 725.93,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-18": {
+   "shiftCashes": {
+    "morning": [
+     {
+      "posVentes": 624.76,
+      "posTPS": 31.24,
+      "posTVQ": 62.32,
+      "interac": 502.82,
+      "finalCash": 415.5,
+      "float": 200
+     }
+    ],
+    "evening": [
+     {
+      "posVentes": 937.13,
+      "posTPS": 46.86,
+      "posTVQ": 93.48,
+      "interac": 754.23,
+      "finalCash": 523.24,
+      "float": 200
+     }
+    ]
+   }
+  },
+  "2026-03-19": {
+   "cashes": [
+    {
+     "posVentes": 1598.02,
+     "posTPS": 79.9,
+     "posTVQ": 159.4,
+     "interac": 1286.12,
+     "finalCash": 751.2,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-20": {
+   "cashes": [
+    {
+     "posVentes": 1235.15,
+     "posTPS": 61.76,
+     "posTVQ": 123.21,
+     "interac": 994.08,
+     "finalCash": 626.04,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-21": {
+   "cashes": [
+    {
+     "posVentes": 1272.28,
+     "posTPS": 63.61,
+     "posTVQ": 126.91,
+     "interac": 1023.96,
+     "finalCash": 638.84,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-24": {
+   "cashes": [
+    {
+     "posVentes": 1309.41,
+     "posTPS": 65.47,
+     "posTVQ": 130.61,
+     "interac": 1053.84,
+     "finalCash": 651.65,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-25": {
+   "cashes": [
+    {
+     "posVentes": 1346.54,
+     "posTPS": 67.33,
+     "posTVQ": 134.32,
+     "interac": 1083.73,
+     "finalCash": 661.21,
+     "float": 200
+    }
+   ]
+  },
+  "2026-03-26": {
+   "cashes": [
+    {
+     "posVentes": 1383.67,
+     "posTPS": 69.18,
+     "posTVQ": 138.02,
+     "interac": 1113.61,
+     "finalCash": 677.26,
+     "float": 200
+    }
+   ]
+  }
+ },
+ "reopened": {
+  "date": "2026-02-27",
+  "before": {
+   "cashes": [
+    {
+     "posVentes": 1480.2,
+     "posTPS": 74.01,
+     "posTVQ": 147.65,
+     "interac": 1191.3,
+     "finalCash": 710.56,
+     "float": 200
+    }
+   ]
+  },
+  "reason": "Table left out of the close"
+ },
+ "bankAccounts": [
+  {
+   "key": "chequing",
+   "name": "Compte chèques (fictif)",
+   "type": "chequing",
+   "coa": "1010",
+   "opening": 15000,
+   "openingDate": "2026-01-01"
+  },
+  {
+   "key": "savings",
+   "name": "Compte épargne (fictif)",
+   "type": "savings",
+   "coa": "1020",
+   "opening": 2000,
+   "openingDate": "2026-01-01"
+  },
+  {
+   "key": "card",
+   "name": "Carte de crédit (fictive)",
+   "type": "credit_card",
+   "coa": "2210",
+   "opening": 0,
+   "openingDate": "2026-01-01"
+  }
+ ],
+ "bankLines": [
+  {
+   "key": "L001",
+   "account": "chequing",
+   "date": "2026-01-09",
+   "description": "DEPOT COMPTANT SEM 1",
+   "amount": 2194.37,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L002",
+   "account": "chequing",
+   "date": "2026-01-09",
+   "description": "REGLEMENT CARTES SEM 1",
+   "amount": 5127.78,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L003",
+   "account": "chequing",
+   "date": "2026-01-16",
+   "description": "DEPOT COMPTANT SEM 2",
+   "amount": 2499.43,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L004",
+   "account": "chequing",
+   "date": "2026-01-16",
+   "description": "REGLEMENT CARTES SEM 2",
+   "amount": 5837.04,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L005",
+   "account": "chequing",
+   "date": "2026-01-23",
+   "description": "DEPOT COMPTANT SEM 3",
+   "amount": 2276.25,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L006",
+   "account": "chequing",
+   "date": "2026-01-23",
+   "description": "REGLEMENT CARTES SEM 3",
+   "amount": 5311.29,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L007",
+   "account": "chequing",
+   "date": "2026-01-30",
+   "description": "DEPOT COMPTANT SEM 4",
+   "amount": 2463.04,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L008",
+   "account": "chequing",
+   "date": "2026-01-30",
+   "description": "REGLEMENT CARTES SEM 4",
+   "amount": 5752.13,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L009",
+   "account": "chequing",
+   "date": "2026-02-06",
+   "description": "DEPOT COMPTANT SEM 5",
+   "amount": 2181.06,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L010",
+   "account": "chequing",
+   "date": "2026-02-06",
+   "description": "REGLEMENT CARTES SEM 5",
+   "amount": 5096.71,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L011",
+   "account": "chequing",
+   "date": "2026-02-13",
+   "description": "DEPOT COMPTANT SEM 6",
+   "amount": 2412.04,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L012",
+   "account": "chequing",
+   "date": "2026-02-13",
+   "description": "REGLEMENT CARTES SEM 6",
+   "amount": 5625.51,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L013",
+   "account": "chequing",
+   "date": "2026-02-20",
+   "description": "DEPOT COMPTANT SEM 7",
+   "amount": 2408.24,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L014",
+   "account": "chequing",
+   "date": "2026-02-20",
+   "description": "REGLEMENT CARTES SEM 7",
+   "amount": 5626.81,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L015",
+   "account": "chequing",
+   "date": "2026-02-27",
+   "description": "DEPOT COMPTANT SEM 8",
+   "amount": 2359.91,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L016",
+   "account": "chequing",
+   "date": "2026-02-27",
+   "description": "REGLEMENT CARTES SEM 8",
+   "amount": 5511.48,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L017",
+   "account": "chequing",
+   "date": "2026-03-06",
+   "description": "DEPOT COMPTANT SEM 9",
+   "amount": 2556.9,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L018",
+   "account": "chequing",
+   "date": "2026-03-06",
+   "description": "REGLEMENT CARTES SEM 9",
+   "amount": 5973.64,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L019",
+   "account": "chequing",
+   "date": "2026-03-13",
+   "description": "DEPOT COMPTANT SEM 10",
+   "amount": 2311.25,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L020",
+   "account": "chequing",
+   "date": "2026-03-13",
+   "description": "REGLEMENT CARTES SEM 10",
+   "amount": 5390.36,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L021",
+   "account": "chequing",
+   "date": "2026-03-20",
+   "description": "DEPOT COMPTANT SEM 11",
+   "amount": 2626.06,
+   "do": {
+    "type": "categorize",
+    "account": "1050"
+   }
+  },
+  {
+   "key": "L022",
+   "account": "chequing",
+   "date": "2026-03-20",
+   "description": "REGLEMENT CARTES SEM 11",
+   "amount": 6135.01,
+   "do": {
+    "type": "categorize",
+    "account": "1060"
+   }
+  },
+  {
+   "key": "L023",
+   "account": "chequing",
+   "date": "2026-02-25",
+   "description": "PLATEFORME LIVRAISON VERSEMENT",
+   "amount": 150,
+   "do": {
+    "type": "categorize",
+    "account": "1070"
+   }
+  },
+  {
+   "key": "L024",
+   "account": "chequing",
+   "date": "2026-01-06",
+   "description": "LOYER LOCAL COMMERCIAL",
+   "amount": -2874.38,
+   "do": {
+    "type": "categorize",
+    "account": "6100",
+    "tax": {
+     "tpsPaid": 125,
+     "tvqPaid": 249.38
+    }
+   }
+  },
+  {
+   "key": "L025",
+   "account": "chequing",
+   "date": "2026-02-03",
+   "description": "LOYER LOCAL COMMERCIAL",
+   "amount": -2874.38,
+   "do": {
+    "type": "categorize",
+    "account": "6100",
+    "tax": {
+     "tpsPaid": 125,
+     "tvqPaid": 249.38
+    }
+   }
+  },
+  {
+   "key": "L026",
+   "account": "chequing",
+   "date": "2026-03-03",
+   "description": "LOYER LOCAL COMMERCIAL",
+   "amount": -2874.38,
+   "do": {
+    "type": "categorize",
+    "account": "6100",
+    "tax": {
+     "tpsPaid": 125,
+     "tvqPaid": 249.38
+    }
+   }
+  },
+  {
+   "key": "L027",
+   "account": "chequing",
+   "date": "2026-01-30",
+   "description": "FRAIS BANCAIRES",
+   "amount": -18.95,
+   "do": {
+    "type": "categorize",
+    "account": "6400"
+   }
+  },
+  {
+   "key": "L028",
+   "account": "chequing",
+   "date": "2026-02-27",
+   "description": "FRAIS BANCAIRES",
+   "amount": -18.95,
+   "do": {
+    "type": "categorize",
+    "account": "6400"
+   }
+  },
+  {
+   "key": "L029",
+   "account": "chequing",
+   "date": "2026-03-31",
+   "description": "FRAIS BANCAIRES",
+   "amount": -18.95,
+   "do": {
+    "type": "categorize",
+    "account": "6400"
+   }
+  },
+  {
+   "key": "L030",
+   "account": "chequing",
+   "date": "2026-01-31",
+   "description": "FRAIS MARCHAND CARTES",
+   "amount": -412.37,
+   "do": {
+    "type": "categorize",
+    "account": "6410"
+   }
+  },
+  {
+   "key": "L031",
+   "account": "chequing",
+   "date": "2026-02-28",
+   "description": "FRAIS MARCHAND CARTES",
+   "amount": -398.2,
+   "do": {
+    "type": "categorize",
+    "account": "6410"
+   }
+  },
+  {
+   "key": "L032",
+   "account": "chequing",
+   "date": "2026-03-31",
+   "description": "FRAIS MARCHAND CARTES",
+   "amount": -421.05,
+   "do": {
+    "type": "categorize",
+    "account": "6410"
+   }
+  },
+  {
+   "key": "L033",
+   "account": "chequing",
+   "date": "2026-01-15",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L034",
+   "account": "chequing",
+   "date": "2026-01-29",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L035",
+   "account": "chequing",
+   "date": "2026-02-12",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L036",
+   "account": "chequing",
+   "date": "2026-02-26",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L037",
+   "account": "chequing",
+   "date": "2026-03-12",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L038",
+   "account": "chequing",
+   "date": "2026-03-26",
+   "description": "PAIE NETTE EMPLOYES",
+   "amount": -6200,
+   "do": {
+    "type": "categorize",
+    "account": "6000"
+   }
+  },
+  {
+   "key": "L039",
+   "account": "chequing",
+   "date": "2026-02-10",
+   "description": "VIREMENT VERS EPARGNE",
+   "amount": -5000,
+   "do": {
+    "type": "categorize",
+    "account": "1020"
+   }
+  },
+  {
+   "key": "L040",
+   "account": "savings",
+   "date": "2026-02-10",
+   "description": "VIREMENT DU COMPTE CHEQUES",
+   "amount": 5000,
+   "do": {
+    "type": "categorize",
+    "account": "1010",
+    "sameMoney": true
+   }
+  },
+  {
+   "key": "L041",
+   "account": "chequing",
+   "date": "2026-02-20",
+   "description": "PAIEMENT CARTE DE CREDIT",
+   "amount": -300,
+   "do": {
+    "type": "categorize",
+    "account": "2210"
+   }
+  },
+  {
+   "key": "L042",
+   "account": "card",
+   "date": "2026-02-20",
+   "description": "PAIEMENT RECU MERCI",
+   "amount": 300,
+   "do": {
+    "type": "categorize",
+    "account": "1010",
+    "sameMoney": true
+   }
+  },
+  {
+   "key": "L043",
+   "account": "card",
+   "date": "2026-01-13",
+   "description": "FOURNITURES DE CUISINE",
+   "amount": -229.95,
+   "do": {
+    "type": "categorize",
+    "account": "6610",
+    "tax": {
+     "tpsPaid": 10,
+     "tvqPaid": 19.95
+    }
+   }
+  },
+  {
+   "key": "L044",
+   "account": "card",
+   "date": "2026-01-20",
+   "description": "REPAS AVEC UN FOURNISSEUR",
+   "amount": -91.98,
+   "do": {
+    "type": "categorize",
+    "account": "6810",
+    "tax": {
+     "tpsPaid": 4,
+     "tvqPaid": 7.98
+    }
+   }
+  },
+  {
+   "key": "L045",
+   "account": "card",
+   "date": "2026-02-05",
+   "description": "LOGICIEL DE RESERVATION (HORS CANADA)",
+   "amount": -45,
+   "do": {
+    "type": "categorize",
+    "account": "6530"
+   }
+  },
+  {
+   "key": "L046",
+   "account": "chequing",
+   "date": "2026-01-10",
+   "description": "PAIEMENT FOURNISSEUR A (ALIMENTS)",
+   "amount": -1500,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B01"
+    ]
+   }
+  },
+  {
+   "key": "L047",
+   "account": "chequing",
+   "date": "2026-01-14",
+   "description": "PAIEMENT FOURNISSEUR B (BOISSONS)",
+   "amount": -495.54,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B02"
+    ]
+   }
+  },
+  {
+   "key": "L048",
+   "account": "chequing",
+   "date": "2026-01-20",
+   "description": "PAIEMENT FOURNISSEUR C (EMBALLAGES)",
+   "amount": -374.13,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B04"
+    ]
+   }
+  },
+  {
+   "key": "L049",
+   "account": "chequing",
+   "date": "2026-01-22",
+   "description": "PAIEMENT FOURNISSEUR A (2 FACTURES)",
+   "amount": -3139.02,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B03",
+     "B05"
+    ]
+   }
+  },
+  {
+   "key": "L050",
+   "account": "chequing",
+   "date": "2026-01-24",
+   "description": "PAIEMENT FOURNISSEUR H (ÉLECTRICITÉ)",
+   "amount": -697.1,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B06"
+    ]
+   }
+  },
+  {
+   "key": "L051",
+   "account": "chequing",
+   "date": "2026-01-28",
+   "description": "PAIEMENT FOURNISSEUR T (TÉLÉPHONE)",
+   "amount": -166.71,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B07"
+    ]
+   }
+  },
+  {
+   "key": "L052",
+   "account": "chequing",
+   "date": "2026-01-30",
+   "description": "PAIEMENT FOURNISSEUR A (ALIMENTS)",
+   "amount": -1662.19,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B08"
+    ]
+   }
+  },
+  {
+   "key": "L053",
+   "account": "chequing",
+   "date": "2026-02-03",
+   "description": "PAIEMENT FOURNISSEUR B (BOISSONS)",
+   "amount": -584.07,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B09"
+    ]
+   }
+  },
+  {
+   "key": "L054",
+   "account": "chequing",
+   "date": "2026-02-05",
+   "description": "PAIEMENT FOURNISSEUR A (ALIMENTS)",
+   "amount": -1708.53,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B10"
+    ]
+   }
+  },
+  {
+   "key": "L055",
+   "account": "chequing",
+   "date": "2026-02-07",
+   "description": "PAIEMENT FOURNISSEUR M (REPAS D'AFFAIRES)",
+   "amount": -183.96,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B11"
+    ]
+   }
+  },
+  {
+   "key": "L056",
+   "account": "chequing",
+   "date": "2026-02-11",
+   "description": "PAIEMENT FOURNISSEUR C (EMBALLAGES)",
+   "amount": -420.12,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B12"
+    ]
+   }
+  },
+  {
+   "key": "L057",
+   "account": "chequing",
+   "date": "2026-02-13",
+   "description": "PAIEMENT FOURNISSEUR A (ACOMPTE)",
+   "amount": -1000,
+   "do": {
+    "type": "categorize",
+    "account": "2010"
+   }
+  },
+  {
+   "key": "L058",
+   "account": "chequing",
+   "date": "2026-02-18",
+   "description": "PAIEMENT FOURNISSEUR A (SOLDE)",
+   "amount": -778.04,
+   "do": {
+    "type": "categorize",
+    "account": "2010"
+   }
+  },
+  {
+   "key": "L059",
+   "account": "chequing",
+   "date": "2026-02-17",
+   "description": "PAIEMENT FOURNISSEUR H (ÉLECTRICITÉ)",
+   "amount": -725.61,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B14"
+    ]
+   }
+  },
+  {
+   "key": "L060",
+   "account": "chequing",
+   "date": "2026-02-19",
+   "description": "PAIEMENT FOURNISSEUR T (TÉLÉPHONE)",
+   "amount": -166.71,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B15"
+    ]
+   }
+  },
+  {
+   "key": "L061",
+   "account": "card",
+   "date": "2026-02-21",
+   "description": "FOURNISSEUR R REPARATION",
+   "amount": -344.93,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B16"
+    ]
+   }
+  },
+  {
+   "key": "L062",
+   "account": "chequing",
+   "date": "2026-02-25",
+   "description": "PAIEMENT FOURNISSEUR A (ALIMENTS)",
+   "amount": -1870.72,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B17"
+    ]
+   }
+  },
+  {
+   "key": "L063",
+   "account": "chequing",
+   "date": "2026-02-27",
+   "description": "PAIEMENT FOURNISSEUR B (BOISSONS)",
+   "amount": -697.9,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B18"
+    ]
+   }
+  },
+  {
+   "key": "L064",
+   "account": "chequing",
+   "date": "2026-03-03",
+   "description": "PAIEMENT FOURNISSEUR S (ASSURANCE)",
+   "amount": -1250,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B19"
+    ]
+   }
+  },
+  {
+   "key": "L065",
+   "account": "chequing",
+   "date": "2026-03-05",
+   "description": "PAIEMENT FOURNISSEUR A (ALIMENTS)",
+   "amount": -1940.23,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B20"
+    ]
+   }
+  },
+  {
+   "key": "L066",
+   "account": "chequing",
+   "date": "2026-03-07",
+   "description": "PAIEMENT FOURNISSEUR C (EMBALLAGES)",
+   "amount": -471.86,
+   "do": {
+    "type": "payBills",
+    "bills": [
+     "B21"
+    ]
+   }
+  },
+  {
+   "key": "L067",
+   "account": "chequing",
+   "date": "2026-02-03",
+   "description": "VIREMENT RECU REF-0001",
+   "amount": 977.29,
+   "do": {
+    "type": "categorize",
+    "account": "1100",
+    "sameMoney": true
+   }
+  },
+  {
+   "key": "L068",
+   "account": "chequing",
+   "date": "2026-02-20",
+   "description": "VIREMENT RECU REF-0002",
+   "amount": 1425.69,
+   "do": {
+    "type": "categorize",
+    "account": "1100",
+    "sameMoney": true
+   }
+  },
+  {
+   "key": "L069",
+   "account": "chequing",
+   "date": "2026-02-24",
+   "description": "VIREMENT RECU REF-0003",
+   "amount": 707.68,
+   "do": {
+    "type": "categorize",
+    "account": "1100",
+    "sameMoney": true
+   }
+  },
+  {
+   "key": "L070",
+   "account": "chequing",
+   "date": "2026-03-10",
+   "description": "VIREMENT RECU REF-0004",
+   "amount": 2644.43,
+   "do": {
+    "type": "categorize",
+    "account": "1100",
+    "sameMoney": true
+   }
+  }
+ ],
+ "bills": [
+  {
+   "key": "B01",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-01-03",
+   "invoiceNumber": "A-1000",
+   "amount": 1500,
+   "beforeTax": 1500,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B02",
+   "supplier": "Fournisseur B (boissons)",
+   "account": "5010",
+   "date": "2026-01-07",
+   "invoiceNumber": "B-1001",
+   "amount": 495.54,
+   "beforeTax": 431,
+   "tps": 21.55,
+   "tvq": 42.99
+  },
+  {
+   "key": "B03",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-01-09",
+   "invoiceNumber": "A-1002",
+   "amount": 1546.34,
+   "beforeTax": 1546.34,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B04",
+   "supplier": "Fournisseur C (emballages)",
+   "account": "5030",
+   "date": "2026-01-13",
+   "invoiceNumber": "C-1003",
+   "amount": 374.13,
+   "beforeTax": 325.4,
+   "tps": 16.27,
+   "tvq": 32.46
+  },
+  {
+   "key": "B05",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-01-15",
+   "invoiceNumber": "A-1004",
+   "amount": 1592.68,
+   "beforeTax": 1592.68,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B06",
+   "supplier": "Fournisseur H (électricité)",
+   "account": "6110",
+   "date": "2026-01-17",
+   "invoiceNumber": "H-1005",
+   "amount": 697.1,
+   "beforeTax": 606.3,
+   "tps": 30.32,
+   "tvq": 60.48
+  },
+  {
+   "key": "B07",
+   "supplier": "Fournisseur T (téléphone)",
+   "account": "6130",
+   "date": "2026-01-21",
+   "invoiceNumber": "T-1006",
+   "amount": 166.71,
+   "beforeTax": 145,
+   "tps": 7.25,
+   "tvq": 14.46
+  },
+  {
+   "key": "B08",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-01-23",
+   "invoiceNumber": "A-1007",
+   "amount": 1662.19,
+   "beforeTax": 1662.19,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B09",
+   "supplier": "Fournisseur B (boissons)",
+   "account": "5010",
+   "date": "2026-01-27",
+   "invoiceNumber": "B-1008",
+   "amount": 584.07,
+   "beforeTax": 508,
+   "tps": 25.4,
+   "tvq": 50.67
+  },
+  {
+   "key": "B10",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-01-29",
+   "invoiceNumber": "A-1009",
+   "amount": 1708.53,
+   "beforeTax": 1708.53,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B11",
+   "supplier": "Fournisseur M (repas d'affaires)",
+   "account": "6810",
+   "date": "2026-01-31",
+   "invoiceNumber": "M-1010",
+   "amount": 183.96,
+   "beforeTax": 160,
+   "tps": 8,
+   "tvq": 15.96
+  },
+  {
+   "key": "B12",
+   "supplier": "Fournisseur C (emballages)",
+   "account": "5030",
+   "date": "2026-02-04",
+   "invoiceNumber": "C-1011",
+   "amount": 420.12,
+   "beforeTax": 365.4,
+   "tps": 18.27,
+   "tvq": 36.45
+  },
+  {
+   "key": "B13",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-02-06",
+   "invoiceNumber": "A-1012",
+   "amount": 1778.04,
+   "beforeTax": 1778.04,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B14",
+   "supplier": "Fournisseur H (électricité)",
+   "account": "6110",
+   "date": "2026-02-10",
+   "invoiceNumber": "H-1013",
+   "amount": 725.61,
+   "beforeTax": 631.1,
+   "tps": 31.56,
+   "tvq": 62.95
+  },
+  {
+   "key": "B15",
+   "supplier": "Fournisseur T (téléphone)",
+   "account": "6130",
+   "date": "2026-02-12",
+   "invoiceNumber": "T-1014",
+   "amount": 166.71,
+   "beforeTax": 145,
+   "tps": 7.25,
+   "tvq": 14.46
+  },
+  {
+   "key": "B16",
+   "supplier": "Fournisseur R (réparation)",
+   "account": "6200",
+   "date": "2026-02-14",
+   "invoiceNumber": "R-1015",
+   "amount": 344.93,
+   "beforeTax": 300,
+   "tps": 15,
+   "tvq": 29.93
+  },
+  {
+   "key": "B17",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-02-18",
+   "invoiceNumber": "A-1016",
+   "amount": 1870.72,
+   "beforeTax": 1870.72,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B18",
+   "supplier": "Fournisseur B (boissons)",
+   "account": "5010",
+   "date": "2026-02-20",
+   "invoiceNumber": "B-1017",
+   "amount": 697.9,
+   "beforeTax": 607,
+   "tps": 30.35,
+   "tvq": 60.55
+  },
+  {
+   "key": "B19",
+   "supplier": "Fournisseur S (assurance)",
+   "account": "6500",
+   "date": "2026-02-24",
+   "invoiceNumber": "S-1018",
+   "amount": 1250,
+   "beforeTax": 1250,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B20",
+   "supplier": "Fournisseur A (aliments)",
+   "account": "5000",
+   "date": "2026-02-26",
+   "invoiceNumber": "A-1019",
+   "amount": 1940.23,
+   "beforeTax": 1940.23,
+   "tps": 0,
+   "tvq": 0
+  },
+  {
+   "key": "B21",
+   "supplier": "Fournisseur C (emballages)",
+   "account": "5030",
+   "date": "2026-02-28",
+   "invoiceNumber": "C-1020",
+   "amount": 471.86,
+   "beforeTax": 410.4,
+   "tps": 20.52,
+   "tvq": 40.94
+  },
+  {
+   "key": "B22",
+   "supplier": "Fournisseur H (électricité)",
+   "account": "6110",
+   "date": "2026-03-04",
+   "invoiceNumber": "H-1021",
+   "amount": 754.13,
+   "beforeTax": 655.9,
+   "tps": 32.8,
+   "tvq": 65.43
+  },
+  {
+   "key": "B23",
+   "supplier": "Fournisseur T (téléphone)",
+   "account": "6130",
+   "date": "2026-03-06",
+   "invoiceNumber": "T-1022",
+   "amount": 166.71,
+   "beforeTax": 145,
+   "tps": 7.25,
+   "tvq": 14.46
+  },
+  {
+   "key": "B24",
+   "supplier": "Fournisseur B (boissons)",
+   "account": "5010",
+   "date": "2026-03-10",
+   "invoiceNumber": "B-1023",
+   "amount": 773.78,
+   "beforeTax": 673,
+   "tps": 33.65,
+   "tvq": 67.13
+  },
+  {
+   "key": "B25",
+   "supplier": "Fournisseur P (comptable)",
+   "account": "6520",
+   "date": "2026-03-12",
+   "invoiceNumber": "P-1024",
+   "amount": 1034.78,
+   "beforeTax": 900,
+   "tps": 45,
+   "tvq": 89.78
+  }
+ ],
+ "invoices": [
+  {
+   "id": "REF-0001",
+   "date": "2026-01-14",
+   "customer": "Client 1 (bureau fictif)",
+   "subtotalCents": 85000,
+   "tpsCents": 4250,
+   "tvqCents": 8479,
+   "totalCents": 97729
+  },
+  {
+   "id": "REF-0002",
+   "date": "2026-01-28",
+   "customer": "Client 2 (école fictive)",
+   "subtotalCents": 124000,
+   "tpsCents": 6200,
+   "tvqCents": 12369,
+   "totalCents": 142569
+  },
+  {
+   "id": "REF-0003",
+   "date": "2026-02-11",
+   "customer": "Client 3 (association fictive)",
+   "subtotalCents": 61550,
+   "tpsCents": 3078,
+   "tvqCents": 6140,
+   "totalCents": 70768
+  },
+  {
+   "id": "REF-0004",
+   "date": "2026-02-25",
+   "customer": "Client 4 (entreprise fictive)",
+   "subtotalCents": 230000,
+   "tpsCents": 11500,
+   "tvqCents": 22943,
+   "totalCents": 264443
+  },
+  {
+   "id": "REF-0005",
+   "date": "2026-03-04",
+   "customer": "Client 5 (organisateur fictif)",
+   "subtotalCents": 48000,
+   "tpsCents": 2400,
+   "tvqCents": 4788,
+   "totalCents": 55188
+  },
+  {
+   "id": "REF-0006",
+   "date": "2026-03-18",
+   "customer": "Client 6 (clinique fictive)",
+   "subtotalCents": 99000,
+   "tpsCents": 4950,
+   "tvqCents": 9875,
+   "totalCents": 113825
+  }
+ ],
+ "payments": [
+  {
+   "id": "pay-REF-0001",
+   "invoiceId": "REF-0001",
+   "date": "2026-02-03",
+   "amountCents": 97729,
+   "mode": "Virement/E-Transfer",
+   "line": "L067"
+  },
+  {
+   "id": "pay-REF-0002",
+   "invoiceId": "REF-0002",
+   "date": "2026-02-20",
+   "amountCents": 142569,
+   "mode": "Virement/E-Transfer",
+   "line": "L068"
+  },
+  {
+   "id": "pay-REF-0003",
+   "invoiceId": "REF-0003",
+   "date": "2026-02-24",
+   "amountCents": 70768,
+   "mode": "Virement/E-Transfer",
+   "line": "L069"
+  },
+  {
+   "id": "pay-REF-0004",
+   "invoiceId": "REF-0004",
+   "date": "2026-03-10",
+   "amountCents": 264443,
+   "mode": "Virement/E-Transfer",
+   "line": "L070"
+  }
+ ],
+ "badDebt": {
+  "id": "wo-REF-0005",
+  "invoiceId": "REF-0005",
+  "date": "2026-03-30",
+  "amountCents": 55188,
+  "tpsCents": 2400,
+  "tvqCents": 4788
+ }
+}

@@ -82,7 +82,8 @@ describe('CONN-111 sales tax for a period', () => {
       from: '2026-04-01', to: '2026-06-30',
       gst: { collected: 500, credits: 120.01, net_owed: 380, collected_from_register: 300, collected_from_invoices: 200, collected_from_bank: 0 },
       qst: { collected: 997.5, credits: 239.4, net_owed: 758.1, collected_from_register: 598.5, collected_from_invoices: 399, collected_from_bank: 0 },
-      net_owed_total: 1138.1, taxable_sales: 10000, bills_counted: 7, bank_lines_counted: 3, bank_lines_still_to_review: 2, ready_to_file: false,
+      net_owed_total: 1138.1, figures_read_from: 'books', changes_in_filed_returns: [], difference_from_ledger: null,
+      taxable_sales: 10000, bills_counted: 7, bank_lines_counted: 3, bank_lines_still_to_review: 2, ready_to_file: false,
       note: 'An estimate from what is entered so far. A negative net is a refund. Review before filing.',
     });
   });
@@ -94,9 +95,11 @@ describe('CONN-111 sales tax for a period', () => {
 
   it('the calculation only writes its log when asked to', () => {
     const src = fs.readFileSync(path.resolve(__dirname, '../../db/database.js'), 'utf8');
-    expect(src).toContain('function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) {');
-    expect(src).toContain('if (log) db.transaction(() => {');
-    // The screen still logs: its call passes no options.
-    expect(fs.readFileSync(path.resolve(__dirname, '../../../main.js'), 'utf8')).toContain('=> taxPeriodCompute(start, end));');
+    expect(src).toMatch(/function taxPeriodCompute\(periodStartIn, periodEndIn, _db, \{ log = true, /);
+    expect(src).toMatch(/if \(log\) \{\s+const logStmt = db\.prepare\(\s+`INSERT INTO tax_calc_log/);
+    // The screen still logs: its call does not turn the log off.
+    const call = fs.readFileSync(path.resolve(__dirname, '../../../main.js'), 'utf8').match(/'tax:period:compute'[\s\S]*?\}\)\);/)[0];
+    expect(call).toContain('taxPeriodCompute(start, end, undefined, {');
+    expect(call).not.toContain('log:');
   });
 });

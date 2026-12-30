@@ -86,7 +86,7 @@ const {
   bankLinesForBillAmount,
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
-  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
+  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodSettleDifference, taxPeriodList, registerSalesNear,
   ledgerSalesStartGet, ledgerSalesStartSet, dailyClosePreview, dailyClosePost, dailyCloseUnpost, dailyCloseStatus,
   dailyCloseMonth, dailyClosePostMonth, dailyCloseDepositHint,
   taxSuspenseList, taxSuspenseClassifyAsCashExpense, taxSuspenseReverseCategorization,
@@ -2666,7 +2666,7 @@ ipcMain.handle('ledger:entry:delete',  (_e, id)                => glDeleteDraft(
 ipcMain.handle('ledger:entry:get',     (_e, id)                => glGetEntry(id));
 ipcMain.handle('ledger:entry:list',    (_e, opts)              => glListEntries(opts));
 ipcMain.handle('ledger:account:history', (_e, accountId, opts) => glGetAccountHistory(accountId, opts));
-ipcMain.handle('ledger:trial_balance', (_e, asOfDate, opts)    => trialBalance(asOfDate, opts));
+ipcMain.handle('ledger:trial_balance', (_e, asOfDate, opts)    => trialBalance(asOfDate, { locationId: opts?.locationId ?? null }));
 ipcMain.handle('ledger:income_statement', (_e, start, end, opts) => incomeStatement(start, end, opts || {}));
 ipcMain.handle('ledger:fiscalYear:get',    ()                      => fiscalYearEndGet());
 ipcMain.handle('ledger:fiscalYear:set',    (_e, fye)               => fiscalYearEndSet(fye || {}));
@@ -2816,9 +2816,15 @@ ipcMain.handle('bank:reconcile:reopen',    (_e, bankAccountId, stmtId, reason) =
 ipcMain.handle('bank:learned:list',        ()                          => bankLearnedRulesList());
 ipcMain.handle('bank:learned:delete',      (_e, id)                    => bankLearnedRuleDelete(id));
 
-ipcMain.handle('tax:period:compute',            (_e, start, end)                        => taxPeriodCompute(start, end));
+// opts.adjustFrom: the filed periods whose changes the return carries (by id).
+ipcMain.handle('tax:period:compute',            (_e, start, end, opts)                  => taxPeriodCompute(start, end, undefined, {
+  adjustFrom: Array.isArray(opts?.adjustFrom) ? opts.adjustFrom.map((v) => Number(v)).filter(Number.isInteger) : null,
+}));
 ipcMain.handle('tax:period:save',               (_e, data)                              => taxPeriodSave(data));
-ipcMain.handle('tax:period:markFiled',          (_e, id, confirmNum, paidAmt)           => taxPeriodMarkFiled(id, confirmNum, paidAmt));
+// Filing a period read from the ledger posts the entry that closes it. A refusal
+// comes back as { ok:false, code } and the Taxes screen shows it.
+ipcMain.handle('tax:period:markFiled',          (_e, id, confirmNum, paidAmt)           => taxPeriodMarkFiled(id, confirmNum, paidAmt, undefined, { lang: uiLang() }));
+ipcMain.handle('tax:period:settleDifference',   (_e, id, note)                          => taxPeriodSettleDifference(id, note, undefined, { lang: uiLang() }));
 ipcMain.handle('tax:period:list',               ()                                      => taxPeriodList());
 ipcMain.handle('tax:registerSalesNear',         (_e, date)                              => registerSalesNear(date));
 

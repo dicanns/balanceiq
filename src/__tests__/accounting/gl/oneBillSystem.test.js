@@ -40,6 +40,7 @@ describe('ONEBILL-003 old P&L bills are kept', () => {
   it('are still listed, removable, and read by the tax return', () => {
     expect(APP).toMatch(/const bills=plData\[`\$\{baseKey\}_bills`\]\|\|\[\];/);
     expect(APP).toMatch(/const removeBill=async id=>/);
-    expect(DB).toMatch(/if \(!key\.endsWith\('_bills'\)\) continue;/);
+    // (the return reads them while the period is on the books: TAXL-002 runs it)
+    expect(DB).toMatch(/if \(!key\.endsWith\('_bills'\) \|\| !Array\.isArray\(plData\[key\]\)\) continue;/);
   });
 });

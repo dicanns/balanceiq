@@ -17,10 +17,14 @@ const { WRITTEN_OFF, isCashPayment } = require('../utils/invoiceStatus.mjs');
 const { CHEQUE_ISSUED, CHEQUE_RECEIVED, chequeNumberFromDescription, normalizeChequeNumber } = require('../utils/chequeNumber.mjs');
 
 // The document table helpers live with the migration chain so the migration and the store share them.
-const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts } = require('./migrations.js');
+const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts } = require('./migrations.js');
 // One calculation of a day's sales, shared with every screen (and its tax rates).
 const { salesForDay, GST_RATE, QST_RATE } = require('../utils/daySales.mjs');
-const { periodBounds, periodsOverlap, savedFiguresFrom, changeSinceSaved, doubleCountRisk } = require('../utils/taxPeriod.mjs');
+const {
+  periodBounds, periodsOverlap, savedFiguresFrom, doubleCountRisk,
+  TAX_FORMULA, TAX_BASIS, TAX_FILING_SOURCE, TAX_ACCOUNTS, TAX_SALE_SOURCES, TAX_PURCHASE_SOURCES, TAX_CLOSE_SOURCE, TAX_BANK_SOURCE,
+  ownFigures, ownOfRow, carriedOf, settledOf, outstandingOf, carriesByDefault, sumFigures, isZeroFigures, figuresNet, filingEntryLines,
+} = require('../utils/taxPeriod.mjs');
 // A closed day as one ledger entry: the figures and the lines.
 const {
   CLOSE_SOURCE, CLOSE_ACCOUNTS, CLOSE_CLEARING_KEYS, CLOSE_MEMOS, closeFigures, closeEntryLines, netByAccount, sameNet, closeDescription,
@@ -2237,8 +2241,8 @@ function incomeStatement(periodStart, periodEnd, { locationId = null, _db } = {}
 const EBITDA_INTEREST = ['6420'];
 const EBITDA_DEPRECIATION = ['6700'];
 
-function trialBalance(asOfDate, { locationId = null } = {}) {
-  const db = getDb();
+function trialBalance(asOfDate, { locationId = null, _db } = {}) {
+  const db = _db || getDb();
   const params = [asOfDate];
   const locCond = locationId != null ? '(je.location_id IS ? OR je.location_id=?)' : '1=1';
   if (locationId != null) params.push(locationId, locationId);
@@ -3767,80 +3771,190 @@ function _monthsInRange(periodStart, periodEnd) {
 // Ledger entries whose 2100/2110 lines are tax collected on a sale: invoices, credit
 // notes, and sales received by cheque (the cheque posts the tax; the bank line that
 // later clears it posts nothing, so it is never counted twice).
-const SALES_TAX_SOURCES_SQL = "('invoice','credit_note','cheque')";
+const SALES_TAX_SOURCES_SQL = `(${TAX_SALE_SOURCES.map((s) => `'${s}'`).join(',')})`;
+const PURCHASE_TAX_SOURCES_SQL = `(${TAX_PURCHASE_SOURCES.map((s) => `'${s}'`).join(',')})`;
 
-// log: false computes without writing the calculation log (a look, not a filing).
-function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) {
-  const db = _db || getDb();
-  // The screen sends months ("2026-09"); every date filter below needs days.
-  const { start: periodStart, end: periodEnd } = periodBounds(periodStartIn, periodEndIn);
-  const months = _monthsInRange(periodStart, periodEnd);
+const _dayBefore = (day) => new Date(new Date(`${day}T12:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
+const _toCents = (v) => Math.round((Number(v) || 0) * 100);
 
-  // Load daily data once
-  let liveData = {};
-  try {
-    const r = db.prepare(`SELECT value FROM kv_store WHERE key='dicann-v7'`).get();
-    if (r?.value) liveData = JSON.parse(r.value);
-  } catch (_) {}
-
-  let tpsCollected = 0, tvqCollected = 0, tpsCti = 0, tvqRti = 0, plRevenue = 0;
-  const billIds = [];
-
-  for (const month of months) {
-    const [my, mm] = month.split('-');
-    const daysInMonth = new Date(parseInt(my), parseInt(mm), 0).getDate();
-
-    // Revenue from daily POS data
-    let monthRev = 0, monthTps = 0, monthTvq = 0;
-    let plData = {};
+// The four sales tax accounts and the one a filed return is closed to, by role.
+// The postings find 2100, 2110, 1400 and 1410 by number and the daily close
+// finds the first two by key: both are read, so nothing posted is missed.
+function _taxAccountIds(db) {
+  const out = {};
+  for (const [role, def] of Object.entries(TAX_ACCOUNTS)) {
+    const ids = new Set();
     try {
-      const r = db.prepare(`SELECT value FROM kv_store WHERE key=?`).get(`dicann-pl-${month}`);
-      if (r?.value) plData = JSON.parse(r.value);
-    } catch (_) {}
+      const byNumber = db.prepare(`SELECT id FROM chart_of_accounts WHERE account_number=?`).get(def.number);
+      // The closing account is found by its key only: its number may be one the owner already used.
+      if (byNumber && role !== 'netPayable') ids.add(byNumber.id);
+    } catch (_) { /* pre-ledger schema */ }
+    if (def.key) {
+      try {
+        const byKey = db.prepare(`SELECT id FROM chart_of_accounts WHERE system_key=?`).get(def.key);
+        if (byKey) ids.add(byKey.id);
+      } catch (_) { /* a chart from before the keys */ }
+    }
+    out[role] = [...ids];
+  }
+  return out;
+}
 
-    if (plData._revenueOverride != null) {
-      // A revenue typed over the month is a figure before tax (the P&L line).
-      monthRev = plData._revenueOverride;
-      monthTps = monthRev * REGISTER_TPS_RATE;
-      monthTvq = monthRev * REGISTER_TVQ_RATE;
-    } else {
-      for (let d = 1; d <= daysInMonth; d++) {
-        const key = `${my}-${mm}-${String(d).padStart(2, '0')}`;
-        const day = _dayRegisterSales(liveData[key]);
-        monthRev += day.net;
-        monthTps += day.tps;
-        monthTvq += day.tvq;
+// What moved on the sales tax accounts between two days, by the kind of entry
+// that moved it (a reversal is judged by the entry it reverses):
+//   { gst: { [bucket]: cents }, qst: { ... } }
+// Tax collected buckets are credits less debits; credit buckets (purchases) are
+// debits less credits, so every figure reads as it does on the return.
+// Buckets: closes, invoices, bankSales, badDebtOff, badDebtBack, supplierBills,
+// bankPurchases, filing, and `other` = { collected: { [source]: cents }, credits: { ... } }.
+function _taxLedgerMovement(db, accountIds, from, to) {
+  const blank = () => ({
+    closes: 0, invoices: 0, bankSales: 0, badDebtOff: 0, badDebtBack: 0,
+    supplierBills: 0, bankPurchases: 0, filingPayable: 0, filingCredits: 0, other: { collected: {}, credits: {} },
+  });
+  const out = { gst: blank(), qst: blank() };
+  const roles = [['gstPayable', 'gst', true], ['qstPayable', 'qst', true], ['gstItc', 'gst', false], ['qstItr', 'qst', false]];
+  for (const [role, tax, payable] of roles) {
+    const ids = accountIds[role] || [];
+    if (!ids.length) continue;
+    let rows = [];
+    try {
+      rows = db.prepare(
+        `SELECT COALESCE(orig.source_type, je.source_type) AS source,
+                CASE WHEN EXISTS (SELECT 1 FROM journal_lines rl JOIN chart_of_accounts rc ON rc.id = rl.account_id
+                                  WHERE rl.entry_id = je.id AND rc.type = 'revenue') THEN 1 ELSE 0 END AS sale,
+                SUM(jl.credit_cents - jl.debit_cents) AS net
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id AND je.status IN ('posted','reversed')
+         LEFT JOIN journal_entries orig ON orig.id = je.reverses_entry_id
+         WHERE jl.account_id IN (${ids.map(() => '?').join(',')})
+           AND je.entry_date >= ? AND je.entry_date <= ?
+         GROUP BY 1, 2`
+      ).all(...ids, from, to);
+    } catch (_) { /* pre-ledger schema */ }
+    const b = out[tax];
+    for (const r of rows) {
+      const source = r.source || 'manual';
+      const net = r.net || 0;
+      if (source === TAX_FILING_SOURCE) { if (payable) b.filingPayable += net; else b.filingCredits += -net; continue; }
+      if (payable) {
+        if (source === TAX_CLOSE_SOURCE) b.closes += net;
+        else if (TAX_SALE_SOURCES.includes(source)) b.invoices += net;
+        else if (source === TAX_BANK_SOURCE && r.sale) b.bankSales += net;
+        else if (source === 'bad_debt') b.badDebtOff += -net;
+        else if (source === 'bad_debt_recovery') b.badDebtBack += net;
+        else b.other.collected[source] = (b.other.collected[source] || 0) + net;
+      } else {
+        if (TAX_PURCHASE_SOURCES.includes(source)) b.supplierBills += -net;
+        else if (source === TAX_BANK_SOURCE) b.bankPurchases += -net;
+        else b.other.credits[source] = (b.other.credits[source] || 0) + -net;
       }
     }
+  }
+  return out;
+}
 
-    plRevenue += monthRev;
-    tpsCollected += monthTps;
-    tvqCollected += monthTvq;
+// Sales before tax in the ledger between two days, in cents: the revenue lines
+// of the daily closes, and of the bank deposits booked as a sale with tax.
+function _taxLedgerSales(db, accountIds, from, to) {
+  const out = { closes: 0, bankSales: 0, bankSaleCount: 0, bankPurchaseCount: 0 };
+  const payable = [...(accountIds.gstPayable || []), ...(accountIds.qstPayable || [])];
+  const credits = [...(accountIds.gstItc || []), ...(accountIds.qstItr || [])];
+  const marks = (ids) => ids.map(() => '?').join(',');
+  try {
+    out.closes = db.prepare(
+      `SELECT COALESCE(SUM(jl.credit_cents - jl.debit_cents), 0) AS net
+       FROM journal_lines jl
+       JOIN journal_entries je ON je.id = jl.entry_id AND je.status IN ('posted','reversed')
+       LEFT JOIN journal_entries orig ON orig.id = je.reverses_entry_id
+       JOIN chart_of_accounts ca ON ca.id = jl.account_id
+       WHERE ca.type = 'revenue' AND je.entry_date >= ? AND je.entry_date <= ?
+         AND COALESCE(orig.source_type, je.source_type) = ?`
+    ).get(from, to, TAX_CLOSE_SOURCE).net || 0;
+    if (payable.length) {
+      const row = db.prepare(
+        `SELECT COALESCE(SUM(jl.credit_cents - jl.debit_cents), 0) AS net,
+                COUNT(DISTINCT CASE WHEN je.status='posted' AND je.reverses_entry_id IS NULL THEN je.id END) AS n
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.entry_id AND je.status IN ('posted','reversed')
+         LEFT JOIN journal_entries orig ON orig.id = je.reverses_entry_id
+         JOIN chart_of_accounts ca ON ca.id = jl.account_id
+         WHERE ca.type = 'revenue' AND je.entry_date >= ? AND je.entry_date <= ?
+           AND COALESCE(orig.source_type, je.source_type) = ?
+           AND EXISTS (SELECT 1 FROM journal_lines tl WHERE tl.entry_id = je.id AND tl.account_id IN (${marks(payable)}))`
+      ).get(from, to, TAX_BANK_SOURCE, ...payable);
+      out.bankSales = row.net || 0;
+      out.bankSaleCount = row.n || 0;
+    }
+    if (credits.length) {
+      out.bankPurchaseCount = db.prepare(
+        `SELECT COUNT(DISTINCT je.id) AS n
+         FROM journal_entries je
+         WHERE je.status = 'posted' AND je.reverses_entry_id IS NULL AND je.source_type = ?
+           AND je.entry_date >= ? AND je.entry_date <= ?
+           AND EXISTS (SELECT 1 FROM journal_lines tl WHERE tl.entry_id = je.id AND tl.account_id IN (${marks(credits)}))`
+      ).get(TAX_BANK_SOURCE, from, to, ...credits).n || 0;
+    }
+  } catch (_) { /* pre-ledger schema */ }
+  return out;
+}
 
-    // CTI/RTI from bill entries with tax fields
-    const allKeys = Object.keys(plData);
-    for (const key of allKeys) {
-      if (!key.endsWith('_bills')) continue;
-      const bills = plData[key];
-      if (!Array.isArray(bills)) continue;
-      for (const bill of bills) {
+// The daily closes as the Daily tab holds them, between two days: sales before
+// tax and the tax in them. A revenue typed over a whole month replaces its days.
+function _registerFromBooks(db, liveData, from, to) {
+  const out = { rev: 0, tps: 0, tvq: 0 };
+  for (const month of _monthsInRange(from, to)) {
+    const [my, mm] = month.split('-');
+    const daysInMonth = new Date(parseInt(my), parseInt(mm), 0).getDate();
+    const first = `${month}-01`, last = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+    const plData = _kvJson(db, `dicann-pl-${month}`, {}) || {};
+    if (plData._revenueOverride != null && from <= first && to >= last) {
+      // A revenue typed over the month is a figure before tax (the P&L line).
+      out.rev += plData._revenueOverride;
+      out.tps += plData._revenueOverride * REGISTER_TPS_RATE;
+      out.tvq += plData._revenueOverride * REGISTER_TVQ_RATE;
+      continue;
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${month}-${String(d).padStart(2, '0')}`;
+      if (key < from || key > to) continue;
+      const day = _dayRegisterSales(liveData[key]);
+      out.rev += day.net; out.tps += day.tps; out.tvq += day.tvq;
+    }
+  }
+  return out;
+}
+
+// Taxes typed on the bills of the monthly P&L, between two days. These bills
+// are not in the ledger. A bill with no full date is taken as the first of its month.
+function _plBillsTax(db, from, to) {
+  const out = { tps: 0, tvq: 0, ids: [] };
+  for (const month of _monthsInRange(from, to)) {
+    const plData = _kvJson(db, `dicann-pl-${month}`, {}) || {};
+    for (const key of Object.keys(plData)) {
+      if (!key.endsWith('_bills') || !Array.isArray(plData[key])) continue;
+      for (const bill of plData[key]) {
+        if (!bill) continue;
+        const day = _isDay(bill.date) && String(bill.date).startsWith(month) ? bill.date : `${month}-01`;
+        if (day < from || day > to) continue;
         const tps = parseFloat(bill.tps_paid) || 0;
         const tvq = parseFloat(bill.tvq_paid) || 0;
         const bizPct = parseFloat(bill.business_use_pct);
         const pct = (Number.isFinite(bizPct) ? bizPct : 100) / 100;
         if (tps > 0 || tvq > 0) {
-          tpsCti += tps * pct;
-          tvqRti += tvq * pct;
-          billIds.push(`${month}/${key}/${bill.id}`);
+          out.tps += tps * pct;
+          out.tvq += tvq * pct;
+          out.ids.push(`${month}/${key}/${bill.id}`);
         }
       }
     }
   }
+  return out;
+}
 
-  // Input tax credits captured on categorized bank lines (bridge phase 4).
-  // Expenses recorded this way never appear as monthly P&L bills, so the two
-  // sources are additive - the same expense must be entered in one place only.
-  let tpsCtiFromBank = 0, tvqCtiFromBank = 0, bankTxCount = 0;
+// Tax on categorized bank lines as the Bank screen holds it, between two days.
+function _bankLinesTax(db, from, to) {
+  const out = { tpsCti: 0, tvqCti: 0, purchaseCount: 0, tpsSales: 0, tvqSales: 0, sales: 0, saleCount: 0 };
   try {
     const row = db.prepare(
       // Signed like the ledger posting: a purchase adds to the claim, a refund
@@ -3856,11 +3970,165 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
          AND COALESCE(bt.is_transfer, 0) = 0
          AND (bt.amount < 0 OR ca.type IN (${REFUND_ACCOUNT_TYPES.map(() => '?').join(',')}))
          AND (COALESCE(bt.tps_paid,0) <> 0 OR COALESCE(bt.tvq_paid,0) <> 0)`
-    ).get(periodStart, periodEnd, ...REFUND_ACCOUNT_TYPES);
-    tpsCtiFromBank = row?.tps || 0;
-    tvqCtiFromBank = row?.tvq || 0;
-    bankTxCount = row?.n || 0;
+    ).get(from, to, ...REFUND_ACCOUNT_TYPES);
+    out.tpsCti = row?.tps || 0;
+    out.tvqCti = row?.tvq || 0;
+    out.purchaseCount = row?.n || 0;
   } catch (_) { /* pre-v35 schema - no tax columns yet */ }
+  // Deposits booked straight to a revenue account (sales with no invoice). The
+  // line's tax columns hold the tax inside the deposit.
+  try {
+    const row = db.prepare(
+      `SELECT COALESCE(SUM(bt.tps_paid), 0) AS tps, COALESCE(SUM(bt.tvq_paid), 0) AS tvq,
+              COALESCE(SUM(bt.amount - COALESCE(bt.tps_paid,0) - COALESCE(bt.tvq_paid,0)), 0) AS net,
+              COUNT(*) AS n
+       FROM bank_transactions bt JOIN chart_of_accounts ca ON ca.id = bt.coa_account_id
+       WHERE bt.transaction_date >= ? AND bt.transaction_date <= ? AND bt.amount > 0
+         AND COALESCE(bt.is_transfer, 0) = 0 AND (bt.matched_entity_type IS NULL OR bt.matched_entity_type = '')
+         AND (COALESCE(bt.tps_paid,0) <> 0 OR COALESCE(bt.tvq_paid,0) <> 0)
+         AND ca.type IN (${SALES_ACCOUNT_TYPES.map(() => '?').join(',')})`
+    ).get(from, to, ...SALES_ACCOUNT_TYPES);
+    out.tpsSales = row?.tps || 0;
+    out.tvqSales = row?.tvq || 0;
+    out.sales = row?.net || 0;
+    out.saleCount = row?.n || 0;
+  } catch (_) { /* pre-v35 schema */ }
+  return out;
+}
+
+// Days between two dates that hold sales in the Daily tab and no posted close in the ledger.
+function _closesNotPosted(db, liveData, from, to) {
+  let posted = new Set();
+  try {
+    posted = new Set(db.prepare(
+      `SELECT source_id FROM journal_entries WHERE source_type=? AND status='posted' AND entry_date >= ? AND entry_date <= ?`
+    ).all(TAX_CLOSE_SOURCE, from, to).map((r) => r.source_id));
+  } catch (_) { /* pre-ledger schema */ }
+  return Object.keys(liveData || {}).filter((k) => _isDay(k) && k >= from && k <= to && !posted.has(k) && salesForDay(liveData[k]).source).length;
+}
+
+// The return against the ledger, line by line, for the screen: what each source
+// puts on the return and what the ledger holds for it, in cents. A row whose two
+// sides differ is a difference to explain before filing.
+function _taxTieOut({ onReturn, ledger, plBills, carried, balances }) {
+  const rows = [];
+  const row = (key, side, gstReturn, qstReturn, gstLedger, qstLedger, source = null) => {
+    if (!gstReturn && !qstReturn && !gstLedger && !qstLedger) return;
+    rows.push({ key, side, source, gstReturn, qstReturn, gstLedger, qstLedger });
+  };
+  const R = onReturn, L = ledger;
+  row('closes', 'collected', R.gst.closes, R.qst.closes, L.gst.closes, L.qst.closes);
+  row('invoices', 'collected', R.gst.invoices, R.qst.invoices, L.gst.invoices, L.qst.invoices);
+  row('bankSales', 'collected', R.gst.bankSales, R.qst.bankSales, L.gst.bankSales, L.qst.bankSales);
+  row('badDebtBack', 'collected', R.gst.badDebtBack, R.qst.badDebtBack, L.gst.badDebtBack, L.qst.badDebtBack);
+  for (const source of new Set([...Object.keys(L.gst.other.collected), ...Object.keys(L.qst.other.collected)])) {
+    row('other', 'collected', 0, 0, L.gst.other.collected[source] || 0, L.qst.other.collected[source] || 0, source);
+  }
+  row('carried', 'collected', carried.gstCollected, carried.qstCollected, 0, 0);
+  row('supplierBills', 'credits', R.gst.supplierBills, R.qst.supplierBills, L.gst.supplierBills, L.qst.supplierBills);
+  row('bankPurchases', 'credits', R.gst.bankPurchases, R.qst.bankPurchases, L.gst.bankPurchases, L.qst.bankPurchases);
+  row('plBills', 'credits', plBills.gst, plBills.qst, 0, 0);
+  row('badDebtOff', 'credits', R.gst.badDebtOff, R.qst.badDebtOff, L.gst.badDebtOff, L.qst.badDebtOff);
+  for (const source of new Set([...Object.keys(L.gst.other.credits), ...Object.keys(L.qst.other.credits)])) {
+    row('other', 'credits', 0, 0, L.gst.other.credits[source] || 0, L.qst.other.credits[source] || 0, source);
+  }
+  row('carried', 'credits', carried.gstCredits, carried.qstCredits, 0, 0);
+  const net = (field) => rows.reduce((s, r) => s + (r.side === 'collected' ? r[field] : -r[field]), 0);
+  const out = {
+    rows,
+    gstReturn: net('gstReturn'), qstReturn: net('qstReturn'),
+    gstLedger: net('gstLedger'), qstLedger: net('qstLedger'),
+    // What the entries that closed filed returns took off these accounts in the period.
+    // (a debit to the payable accounts, a credit to the receivable ones: net tax, positive when owed)
+    gstClosed: L.gst.filingCredits - L.gst.filingPayable, qstClosed: L.qst.filingCredits - L.qst.filingPayable,
+    balances,
+  };
+  out.gstDifference = out.gstReturn - out.gstLedger;
+  out.qstDifference = out.qstReturn - out.qstLedger;
+  return out;
+}
+
+// What the sales tax accounts hold at the end of a day, in cents: 2100, 2110 and
+// the closing account as credits, 1400 and 1410 as debits.
+function _taxBalances(db, accountIds, asOf) {
+  const out = {};
+  for (const role of Object.keys(TAX_ACCOUNTS)) {
+    const ids = accountIds[role] || [];
+    out[role] = 0;
+    if (!ids.length) continue;
+    try {
+      const net = db.prepare(
+        `SELECT COALESCE(SUM(jl.credit_cents - jl.debit_cents), 0) AS net
+         FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id AND je.status IN ('posted','reversed')
+         WHERE jl.account_id IN (${ids.map(() => '?').join(',')}) AND je.entry_date <= ?`
+      ).get(...ids, asOf).net || 0;
+      out[role] = (role === 'gstItc' || role === 'qstItr') ? -net : net;
+    } catch (_) { /* pre-ledger schema */ }
+  }
+  return out;
+}
+
+// The GST/QST return of a period.
+//
+// From the day the daily closes are posted to the ledger (the start date chosen
+// in General ledger, Daily closes), the return reads the ledger only: the tax of
+// a closed day is the tax its entry booked, and a bank line counts for what it
+// posted. Before that day it reads the books as the screens hold them, the
+// method used until then; a period that holds the start date does both, each
+// for its own days. `basis` says which.
+//
+//   log         false computes without writing the calculation log (a look, not a filing)
+//   own         true leaves out everything about other periods (changes found on
+//               returns already filed, and the comparison with the ledger)
+//   adjustFrom  the filed periods whose changes this return carries, by id; when
+//               not given, those the app carries on its own (see carriesByDefault)
+function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true, own = false, adjustFrom = null, liveData: liveIn = null } = {}) {
+  const db = _db || getDb();
+  // The screen sends months ("2026-09"); every date filter below needs days.
+  const { start: periodStart, end: periodEnd } = periodBounds(periodStartIn, periodEndIn);
+  const months = _monthsInRange(periodStart, periodEnd);
+  const liveData = liveIn || _kvJson(db, LIVE_DATA_KEY, {}) || {};
+
+  // Which days are read from the books and which from the ledger.
+  const ledgerStart = ledgerSalesStartGet(db);
+  let books = { from: periodStart, to: periodEnd };
+  let led = null;
+  if (ledgerStart && ledgerStart <= periodEnd) {
+    led = { from: ledgerStart > periodStart ? ledgerStart : periodStart, to: periodEnd };
+    books = ledgerStart > periodStart ? { from: periodStart, to: _dayBefore(ledgerStart) } : null;
+  }
+  const basis = !led ? TAX_BASIS.BOOKS : (!books ? TAX_BASIS.LEDGER : TAX_BASIS.MIXED);
+
+  const accountIds = _taxAccountIds(db);
+  const noMove = _taxLedgerMovement(db, {}, periodStart, periodEnd);
+  const moveLed = led ? _taxLedgerMovement(db, accountIds, led.from, led.to) : noMove;
+  const salesLed = led ? _taxLedgerSales(db, accountIds, led.from, led.to) : { closes: 0, bankSales: 0, bankSaleCount: 0, bankPurchaseCount: 0 };
+
+  // Daily closes: the books for their days, the ledger for its days.
+  const regBooks = books ? _registerFromBooks(db, liveData, books.from, books.to) : { rev: 0, tps: 0, tvq: 0 };
+  const plRevenue = regBooks.rev + salesLed.closes / 100;
+  const tpsCollectedFromRegister = regBooks.tps + moveLed.gst.closes / 100;
+  const tvqCollectedFromRegister = regBooks.tvq + moveLed.qst.closes / 100;
+
+  // CTI/RTI typed on the bills of the monthly P&L. They are not in the ledger,
+  // so they are on the return for the days read from the books only.
+  const plBooks = books ? _plBillsTax(db, books.from, books.to) : { tps: 0, tvq: 0, ids: [] };
+  const billIds = plBooks.ids;
+  const tpsCtiFromBills = plBooks.tps;
+  const tvqRtiFromBills = plBooks.tvq;
+
+  // Categorized bank lines. Expenses recorded this way never appear as monthly
+  // P&L bills, so the two sources are additive - the same expense must be
+  // entered in one place only.
+  const bankBooks = books ? _bankLinesTax(db, books.from, books.to)
+    : { tpsCti: 0, tvqCti: 0, purchaseCount: 0, tpsSales: 0, tvqSales: 0, sales: 0, saleCount: 0 };
+  const tpsCtiFromBank = bankBooks.tpsCti + moveLed.gst.bankPurchases / 100;
+  const tvqCtiFromBank = bankBooks.tvqCti + moveLed.qst.bankPurchases / 100;
+  const bankTxCount = bankBooks.purchaseCount + salesLed.bankPurchaseCount;
+  const tpsCollectedFromBank = bankBooks.tpsSales + moveLed.gst.bankSales / 100;
+  const tvqCollectedFromBank = bankBooks.tvqSales + moveLed.qst.bankSales / 100;
+  const salesFromBank = bankBooks.sales + salesLed.bankSales / 100;
+  const bankSaleCount = bankBooks.saleCount + salesLed.bankSaleCount;
 
   // Tax collected on invoices. The figures above come from daily register sales,
   // which is the whole story for a restaurant and none of it for a business that
@@ -3902,33 +4170,12 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
       return row?.amt || 0;
     } catch (_) { return 0; }
   };
-  // Tax collected on deposits booked straight to a revenue account (sales with no
-  // invoice). The line's tax columns hold the tax inside the deposit.
-  let tpsCollectedFromBank = 0, tvqCollectedFromBank = 0, salesFromBank = 0, bankSaleCount = 0;
-  try {
-    const row = db.prepare(
-      `SELECT COALESCE(SUM(bt.tps_paid), 0) AS tps, COALESCE(SUM(bt.tvq_paid), 0) AS tvq,
-              COALESCE(SUM(bt.amount - COALESCE(bt.tps_paid,0) - COALESCE(bt.tvq_paid,0)), 0) AS net,
-              COUNT(*) AS n
-       FROM bank_transactions bt JOIN chart_of_accounts ca ON ca.id = bt.coa_account_id
-       WHERE bt.transaction_date >= ? AND bt.transaction_date <= ? AND bt.amount > 0
-         AND COALESCE(bt.is_transfer, 0) = 0 AND (bt.matched_entity_type IS NULL OR bt.matched_entity_type = '')
-         AND (COALESCE(bt.tps_paid,0) <> 0 OR COALESCE(bt.tvq_paid,0) <> 0)
-         AND ca.type IN (${SALES_ACCOUNT_TYPES.map(() => '?').join(',')})`
-    ).get(periodStart, periodEnd, ...SALES_ACCOUNT_TYPES);
-    tpsCollectedFromBank = row?.tps || 0;
-    tvqCollectedFromBank = row?.tvq || 0;
-    salesFromBank = row?.net || 0;
-    bankSaleCount = row?.n || 0;
-  } catch (_) { /* pre-v35 schema */ }
-  const tpsCollectedFromInvoices = _salesSourced('2100');
-  const tvqCollectedFromInvoices = _salesSourced('2110');
+  const tpsCollectedFromInvoices = _salesSourced(TAX_ACCOUNTS.gstPayable.number);
+  const tvqCollectedFromInvoices = _salesSourced(TAX_ACCOUNTS.qstPayable.number);
   const invoicedRevenue = _salesRevenue();
 
-  const tpsCollectedFromRegister = tpsCollected;
-  const tvqCollectedFromRegister = tvqCollected;
-  tpsCollected += tpsCollectedFromInvoices + tpsCollectedFromBank;
-  tvqCollected += tvqCollectedFromInvoices + tvqCollectedFromBank;
+  const tpsCollected = tpsCollectedFromRegister + tpsCollectedFromInvoices + tpsCollectedFromBank;
+  const tvqCollected = tvqCollectedFromRegister + tvqCollectedFromInvoices + tvqCollectedFromBank;
 
   // Box 101: taxable supplies, before tax, from both channels.
   const supplies = plRevenue + invoicedRevenue + salesFromBank;
@@ -3951,7 +4198,7 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
        LEFT JOIN journal_entries orig ON orig.id = je.reverses_entry_id
        JOIN chart_of_accounts ca ON ca.id = jl.account_id
        WHERE ca.account_number IN ('1400','1410')
-         AND COALESCE(orig.source_type, je.source_type) IN ('supplier_bill', 'cheque')
+         AND COALESCE(orig.source_type, je.source_type) IN ${PURCHASE_TAX_SOURCES_SQL}
          AND je.entry_date >= ? AND je.entry_date <= ?`
     ).get(periodStart, periodEnd);
     tpsCtiFromSupplierBills = row?.tps || 0;
@@ -3983,10 +4230,8 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
   const tpsBadDebtRecovered = -_badDebtTax('2100', 'bad_debt_recovery');
   const tvqBadDebtRecovered = -_badDebtTax('2110', 'bad_debt_recovery');
 
-  const tpsCtiFromBills = tpsCti;
-  const tvqRtiFromBills = tvqRti;
-  tpsCti += tpsCtiFromBank + tpsCtiFromSupplierBills;
-  tvqRti += tvqCtiFromBank + tvqRtiFromSupplierBills;
+  const tpsCti = tpsCtiFromBills + tpsCtiFromBank + tpsCtiFromSupplierBills;
+  const tvqRti = tvqRtiFromBills + tvqCtiFromBank + tvqRtiFromSupplierBills;
 
   const netTpsOwed = tpsCollected - tpsCti - tpsBadDebtWrittenOff + tpsBadDebtRecovered;
   const netTvqOwed = tvqCollected - tvqRti - tvqBadDebtWrittenOff + tvqBadDebtRecovered;
@@ -4000,19 +4245,23 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
 
   // Log calculation
   const now = new Date().toISOString();
-  const logStmt = db.prepare(
-    `INSERT INTO tax_calc_log (tax_period_id, calculation_type, formula_version, input_snapshot, result, calculated_at)
-     VALUES (NULL, ?, 'v1.0-2026', ?, ?, ?)`
-  );
-  if (log) db.transaction(() => {
-    logStmt.run('tps_collected', JSON.stringify({ months, method: 'revenue_pct' }), tpsCollected, now);
-    logStmt.run('tvq_collected', JSON.stringify({ months, method: 'revenue_pct' }), tvqCollected, now);
-    logStmt.run('cti', JSON.stringify({ months, billIds, supplierBillCount, bankTxCount }), tpsCti, now);
-    logStmt.run('rti', JSON.stringify({ months, billIds, supplierBillCount, bankTxCount }), tvqRti, now);
-  })();
+  if (log) {
+    const logStmt = db.prepare(
+      `INSERT INTO tax_calc_log (tax_period_id, calculation_type, formula_version, input_snapshot, result, calculated_at)
+       VALUES (NULL, ?, ?, ?, ?, ?)`
+    );
+    db.transaction(() => {
+      logStmt.run('tps_collected', TAX_FORMULA, JSON.stringify({ months, basis }), tpsCollected, now);
+      logStmt.run('tvq_collected', TAX_FORMULA, JSON.stringify({ months, basis }), tvqCollected, now);
+      logStmt.run('cti', TAX_FORMULA, JSON.stringify({ months, basis, billIds, supplierBillCount, bankTxCount }), tpsCti, now);
+      logStmt.run('rti', TAX_FORMULA, JSON.stringify({ months, basis, billIds, supplierBillCount, bankTxCount }), tvqRti, now);
+    })();
+  }
 
-  return {
+  const result = {
     periodStart, periodEnd,
+    // Where the figures come from: the books, the ledger, or each for its days.
+    basis, ledgerStart, formula: TAX_FORMULA,
     tpsCollected, tvqCollected, tpsCti, tvqRti,
     netTpsOwed, netTvqOwed, supplies,
     // Each half of the filing figure stays visible so it can be traced back.
@@ -4033,7 +4282,69 @@ function taxPeriodCompute(periodStartIn, periodEndIn, _db, { log = true } = {}) 
     blockers: suspenseCount > 0
       ? [{ type: 'suspense', count: suspenseCount }]
       : [],
+    adjustments: [],
+    notInLedger: [],
+    tieOut: null,
   };
+  if (own) return result;
+
+  // What the books hold for the days read from the ledger and the ledger does
+  // not: it is not on this return, and the owner is told what and how much.
+  if (led) {
+    const regLed = _registerFromBooks(db, liveData, led.from, led.to);
+    const gst = _toCents(regLed.tps) - moveLed.gst.closes, qst = _toCents(regLed.tvq) - moveLed.qst.closes;
+    if (gst || qst) {
+      result.notInLedger.push({ type: 'closes', gstCents: gst, qstCents: qst, days: _closesNotPosted(db, liveData, led.from, led.to) });
+    }
+    const plLed = _plBillsTax(db, led.from, led.to);
+    if (plLed.ids.length) {
+      result.notInLedger.push({ type: 'plBills', gstCents: _toCents(plLed.tps), qstCents: _toCents(plLed.tvq), count: plLed.ids.length });
+    }
+    const bankLed = _bankLinesTax(db, led.from, led.to);
+    const sGst = _toCents(bankLed.tpsSales) - moveLed.gst.bankSales, sQst = _toCents(bankLed.tvqSales) - moveLed.qst.bankSales;
+    if (sGst || sQst) result.notInLedger.push({ type: 'bankSales', gstCents: sGst, qstCents: sQst });
+    const pGst = _toCents(bankLed.tpsCti) - moveLed.gst.bankPurchases, pQst = _toCents(bankLed.tvqCti) - moveLed.qst.bankPurchases;
+    if (pGst || pQst) result.notInLedger.push({ type: 'bankPurchases', gstCents: pGst, qstCents: pQst });
+  }
+
+  // Changes found on returns already filed. The filed figures stay as they are:
+  // the difference goes on a later return, named.
+  try {
+    const rows = db.prepare(`SELECT * FROM tax_periods ORDER BY period_end ASC, id ASC`).all();
+    const chosen = Array.isArray(adjustFrom) ? adjustFrom.map(String) : null;
+    for (const row of rows) {
+      if (row.status !== 'filed') continue;
+      let nowOwn;
+      try { nowOwn = taxPeriodCompute(row.period_start, row.period_end, db, { log: false, own: true, liveData }); } catch (_) { continue; }
+      const figures = outstandingOf(row, ownFigures(nowOwn), rows);
+      if (isZeroFigures({ ...figures, accounts: null })) continue;
+      // Carried on its own only when the two calculations are the same one.
+      const byDefault = carriesByDefault(row) && nowOwn.basis === row.basis;
+      result.adjustments.push({
+        periodId: row.id, periodStart: row.period_start, periodEnd: row.period_end,
+        figures, byDefault, included: chosen ? chosen.includes(String(row.id)) : byDefault,
+      });
+    }
+  } catch (_) { /* a tax_periods table from before the columns this reads */ }
+
+  // The return against the ledger.
+  const moveAll = _taxLedgerMovement(db, accountIds, periodStart, periodEnd);
+  const onReturn = { gst: {}, qst: {} };
+  const put = (tax, key, dollars) => { onReturn[tax][key] = _toCents(dollars); };
+  put('gst', 'closes', tpsCollectedFromRegister); put('qst', 'closes', tvqCollectedFromRegister);
+  put('gst', 'invoices', tpsCollectedFromInvoices); put('qst', 'invoices', tvqCollectedFromInvoices);
+  put('gst', 'bankSales', tpsCollectedFromBank); put('qst', 'bankSales', tvqCollectedFromBank);
+  put('gst', 'badDebtBack', tpsBadDebtRecovered); put('qst', 'badDebtBack', tvqBadDebtRecovered);
+  put('gst', 'supplierBills', tpsCtiFromSupplierBills); put('qst', 'supplierBills', tvqRtiFromSupplierBills);
+  put('gst', 'bankPurchases', tpsCtiFromBank); put('qst', 'bankPurchases', tvqCtiFromBank);
+  put('gst', 'badDebtOff', tpsBadDebtWrittenOff); put('qst', 'badDebtOff', tvqBadDebtWrittenOff);
+  result.tieOut = _taxTieOut({
+    onReturn, ledger: moveAll,
+    plBills: { gst: _toCents(tpsCtiFromBills), qst: _toCents(tvqRtiFromBills) },
+    carried: sumFigures(result.adjustments.filter((a) => a.included).map((a) => ({ ...a.figures, accounts: null }))),
+    balances: _taxBalances(db, accountIds, periodEnd),
+  });
+  return result;
 }
 
 // A refusal is returned, never thrown: the screen shows it in the operator's language.
@@ -4044,19 +4355,42 @@ function _filedPeriodOverlapping(db, periodStart, periodEnd, exceptId = null) {
   return filed.find(p => p.id !== exceptId && periodsOverlap(p.period_start, p.period_end, periodStart, periodEnd)) || null;
 }
 
+const _wholeCents = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+
+// Saves the figures of a period. The figures of the return come from the screen
+// that computed them; where they came from (books or ledger), the period's own
+// figures in cents and what it carries from filed returns are worked out again
+// here, so the entry that later closes the period never rests on what a screen sent.
+//   adjustFrom                               filed periods whose changes this return carries
+//   instalmentGstCents, instalmentQstCents   lines 110 and 210
+//   rebateGstCents, rebateQstCents           lines 111 and 211
 function taxPeriodSave(data, _db) {
   const db = _db || getDb();
   const {
     id, periodType = 'quarterly', periodStart, periodEnd,
     tpsCollected = 0, tvqCollected = 0, tpsCti = 0, tvqRti = 0,
     netTpsOwed = 0, netTvqOwed = 0, notes = null, supplies = 0,
+    adjustFrom = null,
+    instalmentGstCents = 0, instalmentQstCents = 0, rebateGstCents = 0, rebateQstCents = 0,
   } = data || {};
 
-  const update = (rowId) => {
+  const update = (rowId, start, end) => {
+    let basis = null, own = null, carried = [];
+    try {
+      const c = taxPeriodCompute(start, end, db, { log: false, adjustFrom });
+      basis = c.basis;
+      own = ownFigures(c);
+      carried = c.adjustments.filter((a) => a.included)
+        .map((a) => ({ periodId: a.periodId, periodStart: a.periodStart, periodEnd: a.periodEnd, figures: a.figures }));
+    } catch (_) { /* a period in a form no longer computed keeps the figures it was given */ }
     db.prepare(
       `UPDATE tax_periods SET tps_collected=?, tvq_collected=?, tps_cti=?, tvq_rti=?,
-       net_tps_owed=?, net_tvq_owed=?, notes=?, supplies=? WHERE id=?`
-    ).run(tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies, rowId);
+       net_tps_owed=?, net_tvq_owed=?, notes=?, supplies=?,
+       basis=?, formula=?, own_json=?, adjust_json=?,
+       instalment_gst_cents=?, instalment_qst_cents=?, rebate_gst_cents=?, rebate_qst_cents=? WHERE id=?`
+    ).run(tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies,
+      basis, TAX_FORMULA, own ? JSON.stringify(own) : null, JSON.stringify(carried),
+      _wholeCents(instalmentGstCents), _wholeCents(instalmentQstCents), _wholeCents(rebateGstCents), _wholeCents(rebateQstCents), rowId);
     return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(rowId) };
   };
 
@@ -4065,7 +4399,7 @@ function taxPeriodSave(data, _db) {
     if (!row) return _taxRefusal('not_found');
     // A filed period keeps the figures it was filed with.
     if (row.status === 'filed') return _taxRefusal('period_filed', { periodStart: row.period_start, periodEnd: row.period_end });
-    return update(id);
+    return update(id, row.period_start, row.period_end);
   }
 
   try { periodBounds(periodStart, periodEnd); } catch (_) { return _taxRefusal('bad_period'); }
@@ -4080,22 +4414,68 @@ function taxPeriodSave(data, _db) {
   ).get(periodStart, periodEnd);
   if (open) {
     db.prepare(`UPDATE tax_periods SET period_type=? WHERE id=?`).run(periodType, open.id);
-    return update(open.id);
+    return update(open.id, periodStart, periodEnd);
   }
 
-  const { lastInsertRowid } = db.prepare(
-    `INSERT INTO tax_periods (period_type, period_start, period_end, tps_collected, tvq_collected,
-     tps_cti, tvq_rti, net_tps_owed, net_tvq_owed, status, notes, supplies)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
-  ).run(periodType, periodStart, periodEnd, tpsCollected, tvqCollected, tpsCti, tvqRti, netTpsOwed, netTvqOwed, notes, supplies);
-
-  return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(lastInsertRowid) };
+  return db.transaction(() => {
+    const { lastInsertRowid } = db.prepare(
+      `INSERT INTO tax_periods (period_type, period_start, period_end, status) VALUES (?, ?, ?, 'open')`
+    ).run(periodType, periodStart, periodEnd);
+    return update(lastInsertRowid, periodStart, periodEnd);
+  })();
 }
 
-// Filing freezes the period: the row keeps its figures (a trigger refuses a
+// The accounts of a filing entry, by role. A missing one is reported, never guessed.
+function _filingAccounts(db) {
+  let ids = _taxAccountIds(db);
+  if (!ids.netPayable.length) {
+    // A chart restored from a backup older than the account has none: put it back.
+    try { ensureTaxAccounts(db); ids = _taxAccountIds(db); } catch (_) {}
+  }
+  const out = {}, missing = [];
+  for (const role of Object.keys(TAX_ACCOUNTS)) {
+    const row = ids[role].length ? db.prepare(`SELECT * FROM chart_of_accounts WHERE id=?`).get(ids[role][0]) : null;
+    if (row && !row.is_archived) out[role] = row; else missing.push(TAX_ACCOUNTS[role].number);
+  }
+  return { accounts: out, missing };
+}
+
+// Posts the entry that moves what a return reported off 2100, 2110, 1400 and
+// 1410 to "Net sales tax payable". Returns the entry id, or null when the
+// figures are not in the ledger or come to nothing. Throws ERR_* on a refusal.
+function _postFilingEntry(db, { sourceId, date, accounts, description }) {
+  const lines = filingEntryLines(accounts);
+  if (!lines.length) return null;
+  const existing = glFindEntryBySource(TAX_FILING_SOURCE, sourceId, db);
+  if (existing) return existing.id;
+  const { accounts: found } = _filingAccounts(db);
+  const needed = lines.filter((l) => !found[l.key]).map((l) => TAX_ACCOUNTS[l.key].number);
+  if (needed.length) throw new Error(`ERR_TAX_ACCOUNT_MISSING: ${[...new Set(needed)].join(', ')}`);
+  const { entryId } = glDraftEntry({
+    entry_date: date, description, source_type: TAX_FILING_SOURCE, source_id: String(sourceId),
+    lines: lines.map((l) => ({
+      account_id: found[l.key].id, debit_cents: l.cents > 0 ? l.cents : 0, credit_cents: l.cents < 0 ? -l.cents : 0,
+    })),
+  }, db);
+  glPostEntry(entryId, db);
+  return entryId;
+}
+
+const _filingRefusal = (err, extra) => {
+  const msg = String(err?.message ?? err);
+  if (msg.startsWith('ERR_PERIOD_CLOSED')) return _taxRefusal('month_closed', extra);
+  if (msg.startsWith('ERR_TAX_ACCOUNT_MISSING')) return _taxRefusal('account_missing', { ...extra, detail: msg.split(': ')[1] || '' });
+  return _taxRefusal('not_posted', { ...extra, detail: msg });
+};
+
+// Filing freezes the period: the row keeps its figures (two triggers refuse a
 // change to them) and a snapshot records both what was filed and what the
-// books said that day, so a later difference can be explained.
-function taxPeriodMarkFiled(id, confirmationNumber, paidAmount, _db) {
+// books said that day, so a later difference can be explained. A period read
+// from the ledger is also closed there: one entry dated the last day of the
+// period moves what the return reported from the four sales tax accounts to
+// "Net sales tax payable", where the payment to Revenu Quebec is then matched.
+// A refusal of that entry refuses the filing: nothing is half done.
+function taxPeriodMarkFiled(id, confirmationNumber, paidAmount, _db, { lang = 'fr' } = {}) {
   const db = _db || getDb();
   const row = db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id);
   if (!row) return _taxRefusal('not_found');
@@ -4105,7 +4485,7 @@ function taxPeriodMarkFiled(id, confirmationNumber, paidAmount, _db) {
 
   const now = new Date().toISOString();
   let booksAtFiling = null;
-  try { booksAtFiling = savedFiguresFrom(taxPeriodCompute(row.period_start, row.period_end, db, { log: false })); } catch (_) { /* a period saved in a form no longer computed */ }
+  try { booksAtFiling = savedFiguresFrom(taxPeriodCompute(row.period_start, row.period_end, db, { log: false, own: true })); } catch (_) { /* a period saved in a form no longer computed */ }
   const snapshot = JSON.stringify({
     filedAt: now,
     filed: {
@@ -4115,28 +4495,122 @@ function taxPeriodMarkFiled(id, confirmationNumber, paidAmount, _db) {
     },
     booksAtFiling,
   });
-  db.transaction(() => {
-    db.prepare(
-      `UPDATE tax_periods SET status='filed', filed_at=?, confirmation_number=?, paid_at=?, snapshot_json=? WHERE id=?`
-    ).run(now, confirmationNumber || null, paidAmount != null ? now : null, snapshot, id);
-    db.prepare(
-      `INSERT INTO audit_log (device_id, module, action, record_type, record_id, reason)
-       VALUES (?, 'tax', 'period_filed', 'tax_period', ?, ?)`
-    ).run(_getDeviceUuid(db), String(id), confirmationNumber || null);
-  })();
+
+  // What the entry closes: the period's own figures in the ledger, and those of
+  // the changes it carries from filed returns that were read from the ledger too.
+  let closing = null;
+  if (row.basis === TAX_BASIS.LEDGER) {
+    const own = ownOfRow(row);
+    if (own.accounts) {
+      closing = { ...own.accounts };
+      for (const a of carriedOf(row)) {
+        if (!a.figures || !a.figures.accounts) continue;
+        for (const k of Object.keys(closing)) closing[k] += Math.round(Number(a.figures.accounts[k]) || 0);
+      }
+    }
+  }
+  let end = row.period_end;
+  try { end = periodBounds(row.period_start, row.period_end).end; } catch (_) {}
+  const extra = { periodStart: row.period_start, periodEnd: row.period_end, date: end };
+
+  try {
+    db.transaction(() => {
+      const entryId = closing ? _postFilingEntry(db, {
+        sourceId: String(id), date: end, accounts: closing,
+        description: lang === 'en'
+          ? `GST/QST return ${row.period_start} to ${row.period_end}`
+          : `Déclaration TPS/TVQ ${row.period_start} au ${row.period_end}`,
+      }) : null;
+      db.prepare(
+        `UPDATE tax_periods SET status='filed', filed_at=?, confirmation_number=?, paid_at=?, snapshot_json=?, journal_entry_id=? WHERE id=?`
+      ).run(now, confirmationNumber || null, paidAmount != null ? now : null, snapshot, entryId, id);
+      db.prepare(
+        `INSERT INTO audit_log (device_id, module, action, record_type, record_id, reason)
+         VALUES (?, 'tax', 'period_filed', 'tax_period', ?, ?)`
+      ).run(_getDeviceUuid(db), String(id), confirmationNumber || null);
+    })();
+  } catch (err) {
+    return _filingRefusal(err, extra);
+  }
+  return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id) };
+}
+
+// The owner reported what is left of a filed return another way (an amended
+// return): it is no longer offered on the next one. The filed figures are not
+// touched. What sits in the ledger for it is moved to "Net sales tax payable".
+function taxPeriodSettleDifference(id, note, _db, { lang = 'fr' } = {}) {
+  const db = _db || getDb();
+  const row = db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id);
+  if (!row) return _taxRefusal('not_found');
+  if (row.status !== 'filed') return _taxRefusal('not_filed');
+  let nowOwn;
+  try { nowOwn = taxPeriodCompute(row.period_start, row.period_end, db, { log: false, own: true }); } catch (_) { return _taxRefusal('not_computed'); }
+  const rows = db.prepare(`SELECT * FROM tax_periods`).all();
+  const figures = outstandingOf(row, ownFigures(nowOwn), rows);
+  if (isZeroFigures({ ...figures, accounts: null })) return _taxRefusal('nothing_left');
+  const settled = settledOf(row);
+  const at = new Date().toISOString();
+  const extra = { periodStart: row.period_start, periodEnd: row.period_end, date: at.slice(0, 10) };
+  try {
+    db.transaction(() => {
+      if (figures.accounts && nowOwn.basis === row.basis) {
+        _postFilingEntry(db, {
+          sourceId: `${id}:amended:${settled.length + 1}`, date: _localDayKey(new Date()), accounts: figures.accounts,
+          description: lang === 'en'
+            ? `Amended GST/QST return ${row.period_start} to ${row.period_end}`
+            : `Déclaration TPS/TVQ modifiée ${row.period_start} au ${row.period_end}`,
+        });
+      }
+      settled.push({ at, note: note ? String(note).slice(0, 500) : null, figures });
+      db.prepare(`UPDATE tax_periods SET settled_json=? WHERE id=?`).run(JSON.stringify(settled), id);
+      db.prepare(
+        `INSERT INTO audit_log (device_id, module, action, record_type, record_id, reason)
+         VALUES (?, 'tax', 'difference_settled', 'tax_period', ?, ?)`
+      ).run(_getDeviceUuid(db), String(id), note ? String(note).slice(0, 500) : null);
+    })();
+  } catch (err) {
+    return _filingRefusal(err, extra);
+  }
   return { ok: true, ...db.prepare(`SELECT * FROM tax_periods WHERE id=?`).get(id) };
 }
 
 // Each period comes with how far today's books are from the figures it holds
 // (`changed`, null when nothing moved): an open period then needs computing
-// again before it is filed, and a filed one has a difference to report.
+// again before it is filed, and a filed one has a difference that goes on a
+// later return. `carries` says whether the app will put it there on its own.
 function taxPeriodList(_db) {
   const db = _db || getDb();
   const rows = db.prepare(`SELECT * FROM tax_periods ORDER BY period_end DESC`).all();
+  const liveData = _kvJson(db, LIVE_DATA_KEY, {}) || {};
+  const nowOf = new Map();
+  for (const row of rows) {
+    try { nowOf.set(row.id, taxPeriodCompute(row.period_start, row.period_end, db, { log: false, own: true, liveData })); } catch (_) { /* not computable: say nothing */ }
+  }
+  const left = new Map();
+  for (const row of rows) {
+    if (row.status !== 'filed' || !nowOf.has(row.id)) continue;
+    left.set(String(row.id), outstandingOf(row, ownFigures(nowOf.get(row.id)), rows));
+  }
+  // Figures read from the books are not whole cents: a cent either way is rounding.
+  const asChange = (gstCents, qstCents, tolerance = 0) => (
+    Math.abs(gstCents) <= tolerance && Math.abs(qstCents) <= tolerance ? null : { gst: gstCents / 100, qst: qstCents / 100 }
+  );
   return rows.map(row => {
-    let changed = null;
-    try { changed = changeSinceSaved(row, taxPeriodCompute(row.period_start, row.period_end, db, { log: false })); } catch (_) { /* not computable: say nothing */ }
-    return { ...row, changed };
+    const now = nowOf.get(row.id);
+    if (!now) return { ...row, changed: null };
+    if (row.status === 'filed') {
+      const net = figuresNet(left.get(String(row.id)));
+      return { ...row, changed: asChange(net.gst, net.qst), carries: carriesByDefault(row) && now.basis === row.basis };
+    }
+    // An open period: its own figures today, plus what is left today of the
+    // filed returns it carries, against the net it was saved with.
+    const own = ownFigures(now);
+    let gst = own.gstCollected - own.gstCredits, qst = own.qstCollected - own.qstCredits;
+    for (const a of carriedOf(row)) {
+      const net = figuresNet(left.get(String(a.periodId)));
+      gst += net.gst; qst += net.qst;
+    }
+    return { ...row, changed: asChange(gst - _toCents(row.net_tps_owed), qst - _toCents(row.net_tvq_owed), now.basis === TAX_BASIS.LEDGER ? 0 : 1) };
   });
 }
 
@@ -7949,7 +8423,7 @@ module.exports = {
   bankLinesForBillAmount,
   bankReconcilePreview, bankReconcileClose, bankReconciliationStatus, bankReconcileReopen,
   bankLearnedRulesList, bankLearnedRuleDelete,
-  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodList, registerSalesNear,
+  taxPeriodCompute, taxPeriodSave, taxPeriodMarkFiled, taxPeriodSettleDifference, taxPeriodList, registerSalesNear,
   ledgerSalesStartGet, ledgerSalesStartSet, dailyClosePreview, dailyClosePost, dailyCloseUnpost, dailyCloseStatus,
   dailyCloseMonth, dailyClosePostMonth, dailyCloseDepositHint,
   invoiceBadDebtWriteOff, invoiceBadDebtRecover,

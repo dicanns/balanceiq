@@ -126,7 +126,28 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
   takings go to the "in transit" accounts (1050, 1060, 1070), not to revenue.
 - `src/utils/taxPeriod.mjs` -- the rules of a GST/QST period shared by the
   calculation and the Taxes screen. A period's months go through `periodBounds`
-  before any date filter. A filed period is frozen (migration 54 trigger).
+  before any date filter. A filed period is frozen (migration 54 and 57 triggers).
+  From the start date the owner chose for the daily closes, the return is read
+  from the ledger (`basis`: `books` before that date, `ledger` from it, `mixed`
+  for a period that holds it): closes and bank lines count for what they posted,
+  a bill typed in the monthly P&L is left off and said (`notInLedger`), and the
+  screen shows the return against the ledger line by line (`tieOut`). Filing a
+  ledger period posts one closing entry (`source_type 'tax_filing'`, `source_id`
+  the period) that moves the four tax accounts to "Net sales tax payable" (2150,
+  found by `system_key`); a refusal of that entry refuses the filing. A change in
+  a filed period never alters it: the difference is offered on a later return
+  (`adjustments`), carried by default only when the filed row was worked out the
+  same way (`carriesByDefault`). Change `TAX_FORMULA` whenever the calculation
+  changes, or old returns will look like changes to carry. Instalments and
+  rebates are typed in, in cents; the boxes come from `returnBoxes`. The quick
+  method is not built.
+- `tests/fixtures/accounting/reference-company/` -- one invented restaurant over
+  one quarter and what its books must come to, worked out without the app
+  (`build.mjs` writes `company.json`, `worksheet.csv`, `expected.json`). The test
+  `src/__tests__/accounting/referenceCompany.test.js` enters it through the app's
+  own functions and compares sales, taxes, trial balance and net income to the
+  cent. A change to how anything posts must keep it green, or change the
+  worksheet for a stated reason. Invented names only.
 - `src/connector/` -- the AI connector: a local MCP server in the main process
   (127.0.0.1 only, off until enabled in Settings, access key on every call).
   `tools/*.mjs` are the actions an AI may take. A tool calls the existing data
