@@ -1,6 +1,6 @@
 import { calcInvoiceOutstanding, documentTotals, documentDiscount } from '../utils/calculations.js';
 import YearEndTab from './YearEndTab.jsx';
-import { reversibleInJournal, MANUAL_SOURCE_LABELS, sourceLabel, sourceUndoHint } from '../utils/journalSources.mjs';
+import { reversibleInJournal, MANUAL_SOURCE_LABELS, sourceLabel, sourceUndoHint, ADJUSTING_KIND, ENTRY_KINDS, ENTRY_KIND_LABELS } from '../utils/journalSources.mjs';
 import DailyCloseLedgerPanel from './DailyCloseLedgerPanel.jsx';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 
@@ -129,6 +129,7 @@ const UI = {
     entryDate:        'Date',
     description:      'Description',
     sourceType:       'Type de source',
+    adjustingHint:    "Faite pour fermer une période (amortissement, charge à payer, correction demandée par le comptable). Le dossier pour votre comptable les présente à part.",
     addLine:          '+ Ajouter une ligne',
     removeLine:       'Suppr.',
     account:          'Compte',
@@ -255,6 +256,7 @@ const UI = {
     entryDate:        'Date',
     description:      'Description',
     sourceType:       'Source type',
+    adjustingHint:    'Made to close a period (depreciation, an accrual, a correction your accountant asked for). The package for your accountant lists them on their own.',
     addLine:          '+ Add line',
     removeLine:       'Del',
     account:          'Account',
@@ -325,6 +327,7 @@ function EntryFormModal({ lang, accounts, editEntry, onClose, onSaved }) {
   const [entryDate, setEntryDate] = useState(editEntry?.entry_date || todayStr());
   const [description, setDescription] = useState(editEntry?.description || '');
   const [sourceType, setSourceType] = useState(editEntry?.source_type || 'manual');
+  const [adjusting, setAdjusting] = useState(editEntry?.entry_kind === ADJUSTING_KIND);
   const [lines, setLines] = useState(() => {
     if (editEntry?.lines?.length) {
       return editEntry.lines.map(l => ({
@@ -377,7 +380,7 @@ function EntryFormModal({ lang, accounts, editEntry, onClose, onSaved }) {
           memo:         l.memo || null,
         }));
 
-      const data = { entry_date: entryDate, description, source_type: sourceType, lines: lineData };
+      const data = { entry_date: entryDate, description, source_type: sourceType, lines: lineData, entry_kind: adjusting ? ADJUSTING_KIND : ENTRY_KINDS[0] };
       let result;
       if (editEntry?.id) {
         await window.api.ledger.entry.update(editEntry.id, data);
@@ -418,6 +421,14 @@ function EntryFormModal({ lang, accounts, editEntry, onClose, onSaved }) {
             <input value={description} onChange={e => setDescription(e.target.value)} style={inputStyle} placeholder="…" />
           </div>
         </div>
+
+        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', marginBottom: 16, cursor: 'pointer' }}>
+          <input type="checkbox" checked={adjusting} onChange={e => setAdjusting(e.target.checked)} style={{ marginTop: 2 }} />
+          <span>
+            <span style={{ color: '#e2e8f0', fontSize: 13, fontWeight: 600 }}>{ENTRY_KIND_LABELS[ADJUSTING_KIND][lang === 'en' ? 'en' : 'fr']}</span>
+            <span style={{ display: 'block', color: '#94a3b8', fontSize: 11.5, lineHeight: 1.45 }}>{t.adjustingHint}</span>
+          </span>
+        </label>
 
         {/* Lines table */}
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginBottom: 8 }}>
@@ -732,7 +743,12 @@ function JournalTab({ lang, accounts }) {
                   <td style={{ padding: '9px 6px', color: '#cbd5e1', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {entry.description || '-'}
                   </td>
-                  <td style={{ padding: '9px 6px', color: '#64748b' }}>{sourceLabel(entry.source_type, lang)}</td>
+                  <td style={{ padding: '9px 6px', color: '#64748b' }}>
+                    {sourceLabel(entry.source_type, lang)}
+                    {entry.entry_kind === ADJUSTING_KIND && (
+                      <span style={{ display: 'block', color: '#a78bfa', fontSize: 11 }}>{ENTRY_KIND_LABELS[ADJUSTING_KIND][lang === 'en' ? 'en' : 'fr']}</span>
+                    )}
+                  </td>
                   <td style={{ padding: '9px 6px', textAlign: 'center' }}>
                     <span style={{ background: sc.bg, color: sc.color, padding: '2px 8px', borderRadius: 12, fontSize: 11 }}>
                       {sc.label[lang]}

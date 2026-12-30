@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import AccountantPackageCard from './AccountantPackageCard.jsx';
 
 // Books > Year end. Three things, in the order a year end happens:
 //   1. when the company's fiscal year ends;
@@ -219,6 +220,8 @@ export default function YearEndTab({ lang = 'fr', errors = {} }) {
           </tbody>
         </table>
       </div>
+
+      <AccountantPackageCard lang={lang} years={years} />
 
       <div style={card}>
         <div style={h}>{t.openTitle}</div>

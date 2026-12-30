@@ -5,7 +5,7 @@
 // it up (the code is shown once), says when the last copy went, and offers
 // "Back up now", "Test restore" and a restore. It works nothing out itself:
 // everything goes through src/services/cloudBackupClient.js to the main process.
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { cloudBackupApi } from '../services/cloudBackupClient.js';
 
 const UI = {
@@ -67,6 +67,9 @@ const UI = {
       failed: "Sauvegarde infonuagique : la dernière copie n'a pas pu être envoyée. Voir Paramètres, Compte infonuagique.",
       overdue: "Sauvegarde infonuagique : aucune copie n'a été envoyée depuis au moins 3 jours. Voir Paramètres, Compte infonuagique.",
     },
+    quitTitle: 'Une dernière copie de vos livres part vers le nuage.',
+    quitHint: "BalanceIQ se ferme tout de suite après, au plus tard dans 30 secondes.",
+    quitNow: 'Fermer maintenant',
     statusOk: 'Envoyée', statusPartial: 'Envoyée, documents incomplets', statusFailed: 'Échec',
     errors: {
       locked: "Cet ordinateur n'a pas la clé des sauvegardes. Entrez votre code de récupération.",
@@ -150,6 +153,9 @@ const UI = {
       failed: 'Cloud backup: the last copy could not be sent. See Settings, Cloud account.',
       overdue: 'Cloud backup: no copy has been sent for 3 days or more. See Settings, Cloud account.',
     },
+    quitTitle: 'One last copy of your books is going to the cloud.',
+    quitHint: 'BalanceIQ closes right after, in 30 seconds at the latest.',
+    quitNow: 'Close now',
     statusOk: 'Sent', statusPartial: 'Sent, documents incomplete', statusFailed: 'Failed',
     errors: {
       locked: 'This computer does not hold the key of the backups. Enter your recovery code.',
@@ -189,6 +195,26 @@ export function CloudBackupNotice({ lang = 'fr' }) {
   return (
     <div role="status" style={{ background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.35)', borderRadius: 10, padding: '10px 14px', marginBottom: 6, fontSize: 12, fontWeight: 600, color: '#f59e0b', lineHeight: 1.5 }}>
       {text}
+    </div>
+  );
+}
+
+// Shown over the app while it waits for the last copy before closing. `allowed`
+// says whether this plan and sign-in have the cloud backup at all.
+export function CloudBackupQuit({ lang = 'fr', allowed }) {
+  const [sending, setSending] = useState(false);
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
+  useEffect(() => cloudBackupApi.onQuit(() => !!allowedRef.current, () => setSending(true)), []);
+  if (!sending) return null;
+  const t = UI[lang === 'en' ? 'en' : 'fr'];
+  return (
+    <div role="alertdialog" aria-live="assertive" style={{ position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(2,6,23,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div style={{ background: '#0f172a', border: '1px solid rgba(148,163,184,0.3)', borderRadius: 12, padding: '22px 26px', maxWidth: 420, textAlign: 'center' }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: '#e2e8f0', marginBottom: 6 }}>{t.quitTitle}</div>
+        <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 14, lineHeight: 1.5 }}>{t.quitHint}</div>
+        <button onClick={() => cloudBackupApi.closeNow()} style={{ padding: '7px 16px', borderRadius: 6, border: '1px solid rgba(148,163,184,0.35)', background: 'transparent', color: '#e2e8f0', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>{t.quitNow}</button>
+      </div>
     </div>
   );
 }

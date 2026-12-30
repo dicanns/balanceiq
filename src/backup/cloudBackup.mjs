@@ -287,6 +287,18 @@ export function createCloudBackup({
     return { ...r, attention: null };
   }
 
+  // The copy sent as the app closes: only from a computer that already backs
+  // up, and only when the books changed since its last copy. Nothing is asked of
+  // the cloud first, so a quit with nothing new costs no wait.
+  async function runAtQuit(token) {
+    const key = localKey();
+    if (!key) return { ok: true, skipped: 'locked' };
+    if (!key.auto) return { ok: true, skipped: 'first' };
+    let mine = null;
+    try { mine = lastGood(); } catch (_) { mine = null; }
+    return run(token, { reason: 'quit', unchangedSince: mine?.contentSha256 || null });
+  }
+
   async function list(token) {
     const r = await cloud(token, '/list');
     if (!r.ok) return r;
@@ -428,5 +440,5 @@ export function createCloudBackup({
     return { ok: true, erased: r.data.erased || 0 };
   }
 
-  return { status, proposeCode, setUp, unlock, run, runIfDue, list, testRestore, restore, forgetKey, eraseAll };
+  return { status, proposeCode, setUp, unlock, run, runIfDue, runAtQuit, list, testRestore, restore, forgetKey, eraseAll };
 }

@@ -17,13 +17,20 @@ const { WRITTEN_OFF, isCashPayment } = require('../utils/invoiceStatus.mjs');
 const { CHEQUE_ISSUED, CHEQUE_RECEIVED, chequeNumberFromDescription, normalizeChequeNumber } = require('../utils/chequeNumber.mjs');
 
 // The document table helpers live with the migration chain so the migration and the store share them.
-const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts } = require('./migrations.js');
+const { MIGRATIONS, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts, GIFI_STANDARD } = require('./migrations.js');
+// GIFI codes on the accounts, and the kinds of journal entry.
+const { isAssignableGifi, gifiFitsType } = require('../utils/gifi.mjs');
+const { ADJUSTING_KIND, entryKindOf } = require('../utils/journalSources.mjs');
+// Book depreciation of the fixed assets: the amounts and the entry's lines.
+const {
+  BOOK_METHODS, DEPRECIATION_SOURCE, DEPRECIATION_EXPENSE, periodKey, periodOfKey, depreciationFor, depreciationEntryLines,
+} = require('../utils/depreciation.mjs');
 // One calculation of a day's sales, shared with every screen (and its tax rates).
 const { salesForDay, GST_RATE, QST_RATE } = require('../utils/daySales.mjs');
 const {
   periodBounds, periodsOverlap, savedFiguresFrom, doubleCountRisk,
   TAX_FORMULA, TAX_BASIS, TAX_FILING_SOURCE, TAX_ACCOUNTS, TAX_SALE_SOURCES, TAX_PURCHASE_SOURCES, TAX_CLOSE_SOURCE, TAX_BANK_SOURCE,
-  ownFigures, ownOfRow, carriedOf, settledOf, outstandingOf, carriesByDefault, sumFigures, isZeroFigures, figuresNet, filingEntryLines,
+  ownFigures, ownOfRow, carriedOf, settledOf, outstandingOf, carriesByDefault, sumFigures, isZeroFigures, figuresNet, filingEntryLines, returnBoxes,
 } = require('../utils/taxPeriod.mjs');
 // A closed day as one ledger entry: the figures and the lines.
 const {
@@ -1525,7 +1532,7 @@ function coaList() {
   return getDb().prepare(
     `SELECT id, account_number, name_fr, name_en, type, parent_account_id,
             is_contra, is_archived, is_system, is_simplified, tax_hint, created_at,
-            COALESCE(itc_pct, 100) AS itc_pct, COALESCE(capex_watch, 0) AS capex_watch
+            COALESCE(itc_pct, 100) AS itc_pct, COALESCE(capex_watch, 0) AS capex_watch, gifi_code
      FROM chart_of_accounts
      ORDER BY account_number ASC`
   ).all();
@@ -1564,6 +1571,36 @@ function coaSetItcPct(id, pct, _db) {
   if (!Number.isFinite(n)) return false;
   db.prepare(`UPDATE chart_of_accounts SET itc_pct = ? WHERE id = ?`).run(n, id);
   return true;
+}
+
+// The GIFI code of an account (CRA guide RC4088), or none. Only a code from the
+// guide's list that an account may carry is kept: a total is worked out, never typed.
+function coaSetGifi(id, code, _db) {
+  const db = _db || getDb();
+  const c = String(code ?? '').trim();
+  if (c && !isAssignableGifi(c)) return { ok: false, error: 'unknown_gifi' };
+  const done = db.prepare(`UPDATE chart_of_accounts SET gifi_code = ? WHERE id = ?`).run(c || null, id);
+  return done.changes ? { ok: true, gifi_code: c || null } : { ok: false, error: 'not_found' };
+}
+
+// The standard chart's codes, for the accounts that have none: the accounts a
+// restore brought back without their code, and the ones renamed before the
+// codes existed. Only where the account still has its standard number and a
+// type the code fits. Returns what it filled in, so the screen can show it.
+function coaSuggestGifi(_db) {
+  const db = _db || getDb();
+  const filled = [];
+  db.transaction(() => {
+    for (const [number, , code] of GIFI_STANDARD) {
+      const acct = db.prepare(
+        `SELECT id, type FROM chart_of_accounts WHERE account_number=? AND gifi_code IS NULL AND COALESCE(is_archived, 0) = 0`
+      ).get(number);
+      if (!acct || !gifiFitsType(code, acct.type)) continue;
+      db.prepare(`UPDATE chart_of_accounts SET gifi_code=? WHERE id=?`).run(code, acct.id);
+      filled.push({ account_number: number, gifi_code: code });
+    }
+  })();
+  return { ok: true, filled };
 }
 
 // A name is a label, not structure. The seeded chart is written for a restaurant
@@ -1742,7 +1779,7 @@ function _ensurePeriod(db, entryDate, locationId = null) {
 }
 
 // Draft: save entry + lines without posting (no balance check).
-function glDraftEntry({ entry_date, description, source_type = 'manual', source_id = null, lines = [], location_id = null }, _db) {
+function glDraftEntry({ entry_date, description, source_type = 'manual', source_id = null, lines = [], location_id = null, entry_kind = null }, _db) {
   const db = _db || getDb();
   const uuid = _getDeviceUuid(_db);
   const year = new Date(entry_date).getUTCFullYear();
@@ -1754,9 +1791,9 @@ function glDraftEntry({ entry_date, description, source_type = 'manual', source_
 
   return db.transaction(() => {
     const { lastInsertRowid: entryId } = db.prepare(
-      `INSERT INTO journal_entries (entry_number, entry_date, period_id, description, source_type, source_id, status, device_uuid, location_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)`
-    ).run(entryNumber, entry_date, period.id, description || null, source_type, source_id || null, uuid, location_id || null);
+      `INSERT INTO journal_entries (entry_number, entry_date, period_id, description, source_type, source_id, status, device_uuid, location_id, entry_kind)
+       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`
+    ).run(entryNumber, entry_date, period.id, description || null, source_type, source_id || null, uuid, location_id || null, entryKindOf(entry_kind));
 
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
@@ -1770,7 +1807,7 @@ function glDraftEntry({ entry_date, description, source_type = 'manual', source_
 }
 
 // Update a draft entry's lines (replaces all lines).
-function glUpdateDraft(entryId, { entry_date, description, lines = [] }, _db) {
+function glUpdateDraft(entryId, { entry_date, description, lines = [], entry_kind }, _db) {
   const db = _db || getDb();
   const entry = db.prepare(`SELECT * FROM journal_entries WHERE id=?`).get(entryId);
   if (!entry) throw new Error('ERR_ENTRY_NOT_FOUND');
@@ -1788,6 +1825,7 @@ function glUpdateDraft(entryId, { entry_date, description, lines = [] }, _db) {
     const vals = [];
     if (entry_date) { updates.push('entry_date=?', 'period_id=?'); vals.push(entry_date, periodId); }
     if (description !== undefined) { updates.push('description=?'); vals.push(description || null); }
+    if (entry_kind !== undefined) { updates.push('entry_kind=?'); vals.push(entryKindOf(entry_kind)); }
     if (updates.length) { vals.push(entryId); db.prepare(`UPDATE journal_entries SET ${updates.join(',')} WHERE id=?`).run(...vals); }
 
     db.prepare(`DELETE FROM journal_lines WHERE entry_id=?`).run(entryId);
@@ -1869,13 +1907,15 @@ function glReverseEntry(entryId, reason, _db) {
   return db.transaction(() => {
     const revNumber = _nextEntryNumber(db, year);
     const { lastInsertRowid: revId } = db.prepare(
-      `INSERT INTO journal_entries (entry_number, entry_date, period_id, description, source_type, source_id, status, posted_at, posted_by_device_uuid, posting_date, reverses_entry_id, reversal_reason, device_uuid, location_id)
-       VALUES (?, ?, ?, ?, 'reversal', ?, 'draft', ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO journal_entries (entry_number, entry_date, period_id, description, source_type, source_id, status, posted_at, posted_by_device_uuid, posting_date, reverses_entry_id, reversal_reason, device_uuid, location_id, entry_kind)
+       VALUES (?, ?, ?, ?, 'reversal', ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       revNumber, reversalDate, reversalPeriod.id,
       `Annulation de ${orig.entry_number}${reason ? ': ' + reason : ''}`,
       orig.source_id || null, now, uuid, reversalDate,
-      entryId, reason || null, uuid, orig.location_id || null
+      entryId, reason || null, uuid, orig.location_id || null,
+      // Undoing an adjusting entry is itself an adjustment.
+      entryKindOf(orig.entry_kind)
     );
 
     for (let i = 0; i < origLines.length; i++) {
@@ -6240,11 +6280,27 @@ function inboxWaitingCount(_db) {
 function assetCreate(data) {
   const db = getDb();
   const { name, coa_account_id, cca_class, acquisition_date, acquisition_cost, personal_use_pct = 0, disposal_date = null, disposal_proceeds = null, notes = null } = data;
+  const book = _assetBookFields(data);
   const { lastInsertRowid } = db.prepare(
-    `INSERT INTO assets (name, coa_account_id, cca_class, acquisition_date, acquisition_cost, personal_use_pct, disposal_date, disposal_proceeds, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(name, coa_account_id, cca_class, acquisition_date, acquisition_cost, personal_use_pct, disposal_date, disposal_proceeds, notes);
+    `INSERT INTO assets (name, coa_account_id, cca_class, acquisition_date, acquisition_cost, personal_use_pct, disposal_date, disposal_proceeds, notes,
+                         book_method, book_life_months, accumulated_account_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(name, coa_account_id, cca_class, acquisition_date, acquisition_cost, personal_use_pct, disposal_date, disposal_proceeds, notes,
+    book.book_method ?? null, book.book_life_months ?? null, book.accumulated_account_id ?? null);
   return db.prepare(`SELECT * FROM assets WHERE id=?`).get(lastInsertRowid);
+}
+
+// How an asset is depreciated in the books, as typed: a method this app knows
+// or none, a life of whole months, an account. Only the fields given are returned.
+function _assetBookFields(data) {
+  const out = {};
+  if (data.book_method !== undefined) out.book_method = BOOK_METHODS.includes(data.book_method) ? data.book_method : null;
+  if (data.book_life_months !== undefined) {
+    const n = Math.round(Number(data.book_life_months));
+    out.book_life_months = n >= 1 && n <= 1200 ? n : null;
+  }
+  if (data.accumulated_account_id !== undefined) out.accumulated_account_id = Number(data.accumulated_account_id) || null;
+  return out;
 }
 
 function assetUpdate(id, data) {
@@ -6255,6 +6311,7 @@ function assetUpdate(id, data) {
   for (const k of allowed) {
     if (data[k] !== undefined) { sets.push(`${k}=?`); params.push(data[k]); }
   }
+  for (const [k, v] of Object.entries(_assetBookFields(data))) { sets.push(`${k}=?`); params.push(v); }
   if (!sets.length) throw new Error('Aucun champ a mettre a jour');
   params.push(id);
   db.prepare(`UPDATE assets SET ${sets.join(',')} WHERE id=?`).run(...params);
@@ -6264,6 +6321,69 @@ function assetUpdate(id, data) {
 function assetDelete(id) {
   getDb().prepare(`UPDATE assets SET is_archived=1 WHERE id=?`).run(id);
   return true;
+}
+
+// ── Book depreciation ─────────────────────────────────────────────────────────
+// The depreciation of a period for every asset that has a method, a life and an
+// account, and the entry that records it: the expense, and each accumulated
+// depreciation account. The entry is written as a draft adjusting entry and
+// waits in the Journal; the owner posts it there. One period, one entry: a
+// second one for dates already covered is refused, so a year is never counted
+// twice. The rules of the calculation are in src/utils/depreciation.mjs.
+function _depreciationExpenseAccount(db) {
+  return db.prepare(`SELECT id, account_number, name_fr, name_en FROM chart_of_accounts WHERE system_key=? AND COALESCE(is_archived, 0) = 0`).get(DEPRECIATION_EXPENSE.key)
+    || db.prepare(`SELECT id, account_number, name_fr, name_en FROM chart_of_accounts WHERE account_number=? AND type='expense' AND COALESCE(is_archived, 0) = 0`).get(DEPRECIATION_EXPENSE.number)
+    || null;
+}
+
+// Entries already made for dates that touch these: a draft or a posted entry
+// counts, one that was reversed does not (nor the reversal).
+function _depreciationEntriesOver(db, start, end) {
+  return db.prepare(
+    `SELECT id, entry_number, status, source_id FROM journal_entries
+      WHERE source_type=? AND status IN ('draft','posted') AND reverses_entry_id IS NULL AND reversed_by_entry_id IS NULL`
+  ).all(DEPRECIATION_SOURCE).filter((e) => {
+    const p = periodOfKey(e.source_id);
+    return p && p.start <= end && p.end >= start;
+  });
+}
+
+function depreciationPreview({ start, end } = {}, _db) {
+  const db = _db || getDb();
+  const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if (!isDate(start) || !isDate(end) || end < start) return { ok: false, error: 'invalid_dates' };
+  const { rows, totalCents } = depreciationFor(assetList({}, db), { start, end });
+  const names = new Map(db.prepare(`SELECT id, account_number, name_fr, name_en FROM chart_of_accounts`).all().map((a) => [a.id, a]));
+  const existing = _depreciationEntriesOver(db, start, end)[0] || null;
+  return {
+    ok: true, start, end, totalCents,
+    rows: rows.map((r) => ({ ...r, accumulated_account: r.accumulated_account_id ? (names.get(r.accumulated_account_id) || null) : null })),
+    expenseAccount: _depreciationExpenseAccount(db),
+    existing: existing ? { entryNumber: existing.entry_number, status: existing.status, ...periodOfKey(existing.source_id) } : null,
+    notSet: rows.filter((r) => r.skipped).length,
+  };
+}
+
+function depreciationDraft({ start, end } = {}, _db) {
+  const db = _db || getDb();
+  const preview = depreciationPreview({ start, end }, db);
+  if (!preview.ok) return preview;
+  if (preview.existing) return { ok: false, error: 'already_prepared', existing: preview.existing };
+  if (!preview.expenseAccount) return { ok: false, error: 'account_missing' };
+  const lines = depreciationEntryLines(preview.rows, preview.expenseAccount.id);
+  if (!lines.length) return { ok: false, error: 'nothing' };
+  const usable = new Set(db.prepare(`SELECT id FROM chart_of_accounts WHERE COALESCE(is_archived, 0) = 0`).all().map((a) => a.id));
+  if (lines.some((l) => !usable.has(l.account_id))) return { ok: false, error: 'account_missing' };
+  try {
+    const { entryId, entryNumber } = glDraftEntry({
+      entry_date: end, description: `Amortissement du ${start} au ${end}`,
+      source_type: DEPRECIATION_SOURCE, source_id: periodKey(start, end), lines, entry_kind: ADJUSTING_KIND,
+    }, db);
+    return { ok: true, entryId, entryNumber, totalCents: preview.totalCents };
+  } catch (err) {
+    if (String(err && err.message).includes('ERR_PERIOD_CLOSED_POST')) return { ok: false, error: 'month_closed' };
+    throw err;
+  }
 }
 
 function ccaClassesList() {
@@ -6381,6 +6501,170 @@ function fiscalYearBounds(date, fye) {
   if (String(date) > end) end = _endIn(y + 1, month, day);
   const start = _nextDay(_endIn(Number(end.slice(0, 4)) - 1, month, day));
   return { start, end };
+}
+
+// ── The package for the accountant ───────────────────────────────────────────
+// Everything an accountant needs to close a year, read from the ledger for the
+// dates given: each account with what it held before, what moved and what it
+// holds at the end; every ledger line; what is owed to suppliers; the bank
+// accounts; the GST/QST periods; the fixed assets; what was reopened. Nothing
+// is worked out here beyond sums: the reports and their checks are built from
+// this by src/utils/accountantPackage.mjs, so the tests run the same code.
+function accountantPackageData({ start, end } = {}, _db) {
+  const db = _db || getDb();
+  const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  if (!isDate(start) || !isDate(end) || end < start) return { ok: false, error: 'invalid_dates' };
+
+  const accounts = db.prepare(
+    `SELECT coa.id, coa.account_number, coa.name_fr, coa.name_en, coa.type, coa.is_contra, coa.is_archived, coa.system_key, coa.gifi_code,
+            COALESCE(SUM(CASE WHEN je.entry_date <  ? THEN jl.debit_cents - jl.credit_cents END), 0) AS opening_cents,
+            COALESCE(SUM(CASE WHEN je.entry_date >= ? THEN jl.debit_cents END), 0) AS debit_cents,
+            COALESCE(SUM(CASE WHEN je.entry_date >= ? THEN jl.credit_cents END), 0) AS credit_cents
+       FROM chart_of_accounts coa
+       LEFT JOIN journal_lines jl ON jl.account_id = coa.id
+        AND jl.entry_id IN (SELECT id FROM journal_entries WHERE status IN ('posted','reversed') AND entry_date <= ?)
+       LEFT JOIN journal_entries je ON je.id = jl.entry_id
+      GROUP BY coa.id
+      ORDER BY coa.account_number ASC`
+  ).all(start, start, start, end);
+
+  const lines = db.prepare(
+    `SELECT je.entry_number, je.entry_date, je.description, je.source_type, je.source_id, je.status, je.entry_kind,
+            rev.entry_number AS reverses_entry_number,
+            jl.line_number, jl.debit_cents, jl.credit_cents, jl.memo,
+            coa.account_number, coa.name_fr AS account_name_fr, coa.name_en AS account_name_en
+       FROM journal_entries je
+       JOIN journal_lines jl ON jl.entry_id = je.id
+       JOIN chart_of_accounts coa ON coa.id = jl.account_id
+       LEFT JOIN journal_entries rev ON rev.id = je.reverses_entry_id
+      WHERE je.status IN ('posted','reversed') AND je.entry_date >= ? AND je.entry_date <= ?
+      ORDER BY je.entry_date ASC, je.id ASC, jl.line_number ASC`
+  ).all(start, end);
+
+  const safe = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
+
+  // Supplier bills dated in or before the period and not paid by its last day.
+  const payables = safe(() => db.prepare(
+    `SELECT supplier_name, invoice_number, bill_date, due_date, amount
+       FROM supplier_bills
+      WHERE (bill_date IS NULL OR bill_date <= ?)
+        AND (COALESCE(paid, 0) = 0 OR (payment_date IS NOT NULL AND payment_date > ?))
+      ORDER BY supplier_name COLLATE NOCASE, bill_date`
+  ).all(end, end).map((b) => ({
+    supplier: b.supplier_name, number: b.invoice_number || '', date: b.bill_date || null, due: b.due_date || null,
+    amount_cents: Math.round((Number(b.amount) || 0) * 100),
+  })), []);
+
+  const bank = safe(() => db.prepare(
+    `SELECT ba.id, ba.name, ba.account_type, coa.account_number
+       FROM bank_accounts ba LEFT JOIN chart_of_accounts coa ON coa.id = ba.coa_account_id
+      WHERE COALESCE(ba.is_archived, 0) = 0 ORDER BY ba.name`
+  ).all().map((a) => {
+    const last = db.prepare(
+      `SELECT period_end, ending_balance FROM bank_statements
+        WHERE bank_account_id=? AND reconciled=1 AND period_end <= ? ORDER BY period_end DESC LIMIT 1`
+    ).get(a.id, end);
+    const count = (where) => db.prepare(
+      `SELECT COUNT(*) AS n FROM bank_transactions WHERE bank_account_id=? AND transaction_date <= ? AND ${where}`
+    ).get(a.id, end).n;
+    return {
+      name: a.name, type: a.account_type, account_number: a.account_number || '',
+      reconciled_to: last?.period_end || null,
+      statement_cents: last && last.ending_balance != null ? Math.round(Number(last.ending_balance) * 100) : null,
+      lines_not_reconciled: count('COALESCE(reconciled, 0) = 0'), lines_not_coded: count('coa_account_id IS NULL'),
+    };
+  }), []);
+
+  const firstMonth = start.slice(0, 7), lastMonth = end.slice(0, 7);
+  const taxPeriods = safe(() => db.prepare(`SELECT * FROM tax_periods ORDER BY period_start`).all()
+    .filter((p) => String(p.period_start).slice(0, 7) <= lastMonth && String(p.period_end).slice(0, 7) >= firstMonth)
+    .map((p) => ({
+      start: p.period_start, end: p.period_end, status: p.status, filed_at: p.filed_at || null,
+      confirmation: p.confirmation_number || '', basis: p.basis || null, in_ledger: !!p.journal_entry_id,
+      boxes: returnBoxes(p),
+    })), []);
+
+  const assets = safe(() => assetList({ includeArchived: true }, db).map((a) => ({
+    name: a.name, account_number: a.account_number || '', cca_class: a.cca_class == null ? '' : String(a.cca_class),
+    acquired: a.acquisition_date || null, cost_cents: Math.round((Number(a.acquisition_cost) || 0) * 100),
+    personal_use_pct: Number(a.personal_use_pct) || 0,
+    disposed: a.disposal_date || null, proceeds_cents: a.disposal_proceeds == null ? null : Math.round(Number(a.disposal_proceeds) * 100),
+  })), []);
+
+  const reopened = {
+    periods: safe(() => db.prepare(
+      `SELECT start_date, end_date, status, reopened_at, reopen_reason FROM accounting_periods
+        WHERE reopened_at IS NOT NULL AND start_date <= ? AND end_date >= ? ORDER BY start_date`
+    ).all(end, start), []),
+    years: safe(() => db.prepare(
+      `SELECT fy_start, fy_end, status, reopened_at, reopen_reason FROM fiscal_year_closes WHERE reopened_at IS NOT NULL ORDER BY fy_end`
+    ).all().filter((y) => y.fy_start <= end && y.fy_end >= start), []),
+    // A day reopened after its close reached the ledger (the reversal keeps the
+    // reason), and a day reopened in the close screen before that.
+    days: [
+      ...db.prepare(
+        `SELECT orig.source_id AS date_key, COALESCE(orig.reversed_at, rev.created_at) AS reopened_at, NULL AS reopened_by, rev.reversal_reason AS reopen_reason
+           FROM journal_entries rev JOIN journal_entries orig ON orig.id = rev.reverses_entry_id
+          WHERE orig.source_type = ? AND orig.entry_date >= ? AND orig.entry_date <= ?`
+      ).all(CLOSE_SOURCE, start, end),
+      ...safe(() => db.prepare(
+        `SELECT date_key, reopened_at, reopened_by, reopen_reason FROM close_sessions
+          WHERE reopened_at IS NOT NULL AND date_key >= ? AND date_key <= ?`
+      ).all(start, end), []),
+    ].sort((a, b) => String(a.date_key).localeCompare(String(b.date_key)) || String(a.reopened_at).localeCompare(String(b.reopened_at))),
+  };
+
+  return {
+    ok: true, start, end,
+    // The day the daily closes began to reach the ledger: till sales before it
+    // are not in these figures.
+    closesInLedgerFrom: safe(() => ledgerSalesStartGet(db), null),
+    // Entries still in draft are not in any figure here: the reader is told how many.
+    drafts: db.prepare(`SELECT COUNT(*) AS n FROM journal_entries WHERE status='draft' AND entry_date >= ? AND entry_date <= ?`).get(start, end).n,
+    accounts, lines, payables, bank, taxPeriods, assets, reopened,
+  };
+}
+
+// The accountant's adjusting entries, read from their file by
+// src/utils/accountantPackage.mjs (readAdjustingEntries), written as drafts.
+// Nothing is posted: each one waits in the Journal for the owner to open and
+// post it. All of them are written or none: one unknown account, one entry out
+// of balance or one date in a closed month refuses the whole file, and says which.
+function adjustingEntriesDraft(entries, _db) {
+  const db = _db || getDb();
+  const list = Array.isArray(entries) ? entries : [];
+  if (!list.length) return { ok: false, error: 'empty', problems: [] };
+  const account = db.prepare(`SELECT id, is_archived FROM chart_of_accounts WHERE account_number=?`);
+  const problems = [];
+  const ready = [];
+  for (const e of list) {
+    const ref = String(e.ref ?? '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(e.date || ''))) { problems.push({ ref, error: 'bad_date' }); continue; }
+    const lines = [];
+    let debit = 0, credit = 0, bad = false;
+    for (const l of e.lines || []) {
+      const acct = account.get(String(l.account_number || ''));
+      const d = Math.round(Number(l.debit_cents) || 0), c = Math.round(Number(l.credit_cents) || 0);
+      if (!acct || acct.is_archived) { problems.push({ ref, error: 'unknown_account', account: String(l.account_number || '') }); bad = true; continue; }
+      if (d < 0 || c < 0 || (d > 0) === (c > 0)) { problems.push({ ref, error: 'bad_amount', account: String(l.account_number || '') }); bad = true; continue; }
+      debit += d; credit += c;
+      lines.push({ account_id: acct.id, debit_cents: d, credit_cents: c, memo: l.memo || null });
+    }
+    if (bad) continue;
+    if (lines.length < 2 || debit !== credit) { problems.push({ ref, error: 'unbalanced', differenceCents: debit - credit }); continue; }
+    ready.push({ ref, entry_date: e.date, description: e.description || null, lines });
+  }
+  if (problems.length) return { ok: false, error: 'refused', problems };
+  try {
+    const created = db.transaction(() => ready.map((e) => ({
+      ref: e.ref,
+      ...glDraftEntry({ entry_date: e.entry_date, description: e.description, source_type: 'manual', lines: e.lines, entry_kind: ADJUSTING_KIND }, db),
+    })))();
+    return { ok: true, created: created.map((c) => ({ ref: c.ref, entryNumber: c.entryNumber })) };
+  } catch (err) {
+    if (String(err && err.message).includes('ERR_PERIOD_CLOSED_POST')) return { ok: false, error: 'month_closed', problems: [] };
+    throw err;
+  }
 }
 
 function _netIncomeBetween(db, start, end) {
@@ -8412,7 +8696,7 @@ module.exports = {
   coaList, coaCreate, coaUpdate, coaArchive, coaUnarchive, coaImportCSV, coaExportCSV, coaMappingSuggestions,
   glDraftEntry, glUpdateDraft, glPostEntry, glReverseEntry, glCorrectEntry, glDeleteDraft,
   glGetEntry, glListEntries, glGetAccountHistory, glFindEntryBySource, invoicePostedTotals, glExportLines,
-  trialBalance,
+  trialBalance, accountantPackageData, adjustingEntriesDraft, coaSetGifi, coaSuggestGifi, depreciationPreview, depreciationDraft,
   periodList, periodOpen, periodClose, periodReopen,
   glAuditLogList,
   bankAccountsList, bankAccountCreate, bankAccountUpdate, bankAccountArchive,

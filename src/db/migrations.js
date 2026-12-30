@@ -80,6 +80,50 @@ function ensureTaxAccounts(database) {
   }
 }
 
+// The GIFI code (CRA guide RC4088) each account of the standard chart starts
+// with: account number, the French name it was seeded under, the code. Migration
+// 58 writes a code only where the account still carries that name and has no
+// code; "Suggest codes" in the chart of accounts (database.js coaSuggestGifi)
+// offers the same list for accounts that were renamed. Three accounts have none
+// on purpose: owner drawings (3200) and owner contributions (3300), which CRA
+// has no item for in a corporation and an accountant must place, and the
+// inventory change (5100), which the GIFI reports as opening and closing stock.
+// Not reviewed by an accountant (src/utils/gifi.mjs GIFI_MAPPING_REVIEWED).
+// Never change a line: it is a shipped migration. A better code is a new migration.
+const GIFI_STANDARD = [
+  ['1010', 'Encaisse (banque opération)', '1002'], ['1020', 'Encaisse (banque épargne)', '1002'], ['1030', 'Petite caisse', '1001'],
+  ['1050', 'Encaisse - depots en transit', '1001'], ['1060', 'Cartes à recevoir de la banque', '1060'],
+  ['1070', 'Plateformes de livraison à recevoir', '1060'], ['1080', 'Mouvements de caisse à classer', '1480'],
+  ['1100', 'Comptes clients', '1060'], ['1110', 'Provision pour créances douteuses', '1061'],
+  ['1200', 'Stock de marchandises', '1121'], ['1210', 'Stock de nourriture et boissons', '1120'], ['1300', "Frais payés d'avance", '1484'],
+  ['1400', 'TPS à recevoir (CTI)', '1066'], ['1410', 'TVQ à recevoir (RTI)', '1066'],
+  ['1500', 'Équipement de cuisine', '1740'], ['1510', 'Amortissement cumulé - équipement', '1741'],
+  ['1520', 'Améliorations locatives', '1918'], ['1530', 'Amortissement cumulé - améliorations', '1919'],
+  ['1540', 'Mobilier et agencements', '1787'], ['1550', 'Amortissement cumulé - mobilier', '1788'],
+  ['1560', 'Véhicules', '1742'], ['1570', 'Amortissement cumulé - véhicules', '1743'],
+  ['1580', 'Matériel informatique', '1774'], ['1590', 'Amortissement cumulé - informatique', '1775'],
+  ['2010', 'Comptes fournisseurs', '2621'], ['2100', 'TPS à payer', '2680'], ['2110', 'TVQ à payer', '2680'],
+  ['2120', 'Retenues à la source (salaires)', '2627'], ['2130', 'Cotisations employeur à payer', '2620'],
+  ['2150', 'Taxes de vente nettes à payer', '2680'], ['2200', 'Marge de crédit', '2600'], ['2210', 'Carte de crédit', '2707'],
+  ['2300', 'Emprunts à court terme', '2700'], ['2400', 'Emprunts à long terme', '3140'], ['2500', 'Dépôts de clients (acomptes)', '2961'],
+  ['3000', 'Capital-actions', '3500'], ['3100', 'Bénéfices non répartis', '3600'], ['3400', "Solde d'ouverture (capitaux)", '3600'],
+  ['4000', 'Ventes - repas', '8000'], ['4010', 'Ventes - boissons', '8000'], ['4020', 'Ventes - livraisons (brut)', '8000'],
+  ['4030', 'Ventes - alcool', '8000'], ['4040', 'Autres revenus', '8230'], ['4100', 'Remises et remboursements', '8000'],
+  ['5000', 'Achats - nourriture', '8320'], ['5010', 'Achats - boissons non alcoolisées', '8320'], ['5020', 'Achats - alcool', '8320'],
+  ['5030', 'Emballages et fournitures', '8320'], ['5040', 'Commissions - livraisons', '8450'],
+  ['6000', 'Salaires et avantages (production)', '9060'], ['6010', 'Salaires et avantages (administration)', '9060'],
+  ['6020', 'CNESST', '8622'], ['6030', 'Avantages sociaux', '8620'], ['6100', 'Loyer', '8911'], ['6110', 'Hydro-Québec', '9221'],
+  ['6120', 'Gaz naturel', '9224'], ['6130', 'Télécommunications', '9225'], ['6140', 'Internet', '9152'],
+  ['6200', 'Entretien et réparations - équipement', '8964'], ['6210', 'Entretien et réparations - bâtiment', '8961'],
+  ['6220', 'Nettoyage et buanderie', '9134'], ['6300', 'Publicité et marketing', '8521'], ['6310', 'Cartes-cadeaux et promotions', '8524'],
+  ['6400', 'Frais bancaires', '8715'], ['6410', 'Frais de cartes de crédit (merchant)', '8716'], ['6420', 'Intérêts payés', '8710'],
+  ['6430', 'Mauvaises créances', '8590'], ['6440', 'Écarts de caisse', '9271'], ['6500', 'Assurances', '8690'],
+  ['6510', 'Permis et licences', '8760'], ['6520', 'Honoraires professionnels', '8860'], ['6530', 'Frais informatiques et logiciels', '9150'],
+  ['6600', 'Fournitures de bureau', '8811'], ['6610', "Fournitures d'exploitation", '9130'], ['6700', 'Amortissement', '8670'],
+  ['6800', 'Déplacements (transport, hébergement)', '9200'], ['6810', 'Repas et représentation (50%)', '8523'],
+  ['6820', 'Cadeaux et dons', '8522'], ['6830', 'Formation et congrès', '8876'], ['6900', 'Divers', '9270'],
+];
+
 const MIGRATIONS = [
   {
     version: 1,
@@ -1939,6 +1983,55 @@ const MIGRATIONS = [
       if (hasChart) ensureTaxAccounts(database);
     },
   },
+  {
+    version: 58,
+    // Additive: two columns with a default. Rows from an older backup fit as they are.
+    restoreSafe: true,
+    description: 'The package for the accountant: an account carries a GIFI code (CRA guide RC4088), seeded '
+      + 'on the standard accounts that still carry their standard name, and a journal entry says what kind '
+      + 'it is (normal, adjusting, import).',
+    up: (database) => {
+      const has = (table) => database.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(table);
+      const columns = (table) => database.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+      if (has('chart_of_accounts')) {
+        if (!columns('chart_of_accounts').includes('gifi_code')) {
+          database.prepare(`ALTER TABLE chart_of_accounts ADD COLUMN gifi_code TEXT`).run();
+        }
+        const seed = database.prepare(
+          `UPDATE chart_of_accounts SET gifi_code=? WHERE account_number=? AND name_fr=? AND gifi_code IS NULL`
+        );
+        for (const [number, name, code] of GIFI_STANDARD) seed.run(code, number, name);
+      }
+      if (has('journal_entries') && !columns('journal_entries').includes('entry_kind')) {
+        database.prepare(`ALTER TABLE journal_entries ADD COLUMN entry_kind TEXT NOT NULL DEFAULT 'normal'`).run();
+      }
+    },
+  },
+  {
+    version: 59,
+    // Additive: empty columns and one key on an account. Rows from an older backup fit as they are.
+    restoreSafe: true,
+    description: 'Book depreciation: an asset says how it is depreciated in the books (method, life in months, '
+      + 'the account that collects it), apart from its tax class, and the depreciation expense account carries a key.',
+    up: (database) => {
+      const has = (table) => database.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(table);
+      if (has('assets')) {
+        const cols = database.prepare(`PRAGMA table_info(assets)`).all().map(c => c.name);
+        const add = (name, type) => { if (!cols.includes(name)) database.prepare(`ALTER TABLE assets ADD COLUMN ${name} ${type}`).run(); };
+        add('book_method', 'TEXT');
+        add('book_life_months', 'INTEGER');
+        add('accumulated_account_id', 'INTEGER');
+      }
+      if (has('chart_of_accounts')) {
+        // src/utils/depreciation.mjs (DEPRECIATION_EXPENSE) names the same key and number.
+        database.prepare(
+          `UPDATE chart_of_accounts SET system_key='depreciation_expense'
+            WHERE account_number='6700' AND type='expense' AND system_key IS NULL
+              AND NOT EXISTS (SELECT 1 FROM chart_of_accounts WHERE system_key='depreciation_expense')`
+        ).run();
+      }
+    },
+  },
 ];
 
 // kv_store keys that hold a whole list of documents, and the kind each one is
@@ -2019,4 +2112,4 @@ function runMigrations(database) {
   }
 }
 
-module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts };
+module.exports = { MIGRATIONS, runMigrations, DOCUMENT_KINDS, documentColumns, isStorableDocumentList, importDocumentsFromKv, ensureCloseAccounts, ensureTaxAccounts, GIFI_STANDARD };

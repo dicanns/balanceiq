@@ -3,7 +3,8 @@
 // undone from that document, so the two never disagree. An entry typed by hand
 // has no document, whatever label it was given; and the opening balances taken
 // from the bookkeeper's statements are their own source, undone only here.
-export const JOURNAL_OWNED_SOURCES = ['manual', 'opening_adjustment'];
+// So is the depreciation entry of a period: no document stands behind it.
+export const JOURNAL_OWNED_SOURCES = ['manual', 'opening_adjustment', 'depreciation'];
 
 export function reversibleInJournal(entry) {
   if (!entry) return false;
@@ -94,3 +95,16 @@ export function sourceUndoHint(type, lang) {
     : (en ? 'the source document' : "le document d'origine");
   return en ? `Undo from ${where}` : `À annuler depuis ${where}`;
 }
+
+// What kind of entry it is, apart from where it came from. An adjusting entry
+// is one made to close a period (an accrual, depreciation, a correction asked by
+// the accountant): the package for the accountant lists them on their own.
+// 'import' is kept for entries brought in from another accounting program.
+export const ENTRY_KINDS = ['normal', 'adjusting', 'import'];
+export const ADJUSTING_KIND = 'adjusting';
+export const ENTRY_KIND_LABELS = {
+  normal:    { fr: 'Courante',                    en: 'Normal' },
+  adjusting: { fr: 'Écriture de régularisation', en: 'Adjusting entry' },
+  import:    { fr: 'Importation',                 en: 'Import' },
+};
+export const entryKindOf = (kind) => (ENTRY_KINDS.includes(kind) ? kind : ENTRY_KINDS[0]);

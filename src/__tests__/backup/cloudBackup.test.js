@@ -28,6 +28,7 @@ import { createRoutes } from '../../../supabase/functions/company-backup/routes.
 import {
   createCloudBackup, isStorageLink, contentHash, MAX_BACKUP_BYTES, MAX_FILE_BYTES, MAX_SEALED_FILE_BYTES, HASHES_PER_CALL, CHECK_EVERY_HOURS, BACKUP_EVERY_HOURS, WARN_DAYS,
 } from '../../backup/cloudBackup.mjs';
+import { createQuitGate, QUIT_BACKUP_WAIT_MS } from '../../backup/quitGate.mjs';
 
 const {
   newRecoveryCode, normalizeRecoveryCode, validRecoveryCode, deriveKey, seal, open, readHeader, sha256Hex,
@@ -798,7 +799,7 @@ describe('CBK-010 wiring', () => {
 
   it('every call from the screen goes through the one gate, and the screen never holds the key', () => {
     const channels = [...MAIN.matchAll(/cloudBackupHandle\('(cloudBackup:\w+)'/g)].map((m) => m[1]).sort();
-    expect(channels).toEqual(['cloudBackup:erase', 'cloudBackup:history', 'cloudBackup:list', 'cloudBackup:proposeCode', 'cloudBackup:restore', 'cloudBackup:run', 'cloudBackup:runIfDue', 'cloudBackup:setUp', 'cloudBackup:status', 'cloudBackup:testRestore', 'cloudBackup:unlock']);
+    expect(channels).toEqual(['cloudBackup:erase', 'cloudBackup:history', 'cloudBackup:list', 'cloudBackup:proposeCode', 'cloudBackup:restore', 'cloudBackup:run', 'cloudBackup:runAtQuit', 'cloudBackup:runIfDue', 'cloudBackup:setUp', 'cloudBackup:status', 'cloudBackup:testRestore', 'cloudBackup:unlock']);
     expect([...MAIN.matchAll(/ipcMain\.handle\('cloudBackup:/g)].length).toBe(0);
     expect([...PRELOAD.matchAll(/ipcRenderer\.invoke\('(cloudBackup:\w+)'/g)].map((m) => m[1]).sort()).toEqual(channels);
     // The key is kept by the keychain in a file of its own: not in the database, so in no backup and behind no storage call.
@@ -1135,5 +1136,143 @@ describe('CBK-011 a new computer, a new code, an erase, and a backup that stoppe
     expect(MAIN).toMatch(/afterApply: \(\) => \{\s+for \(const w of BrowserWindow\.getAllWindows\(\)\) \{ try \{ w\.webContents\.reload\(\); \}/);
     expect(MAIN).toMatch(/await finishRestore\([^\n]+, detail, \{ reload: false \}\);/);
     expect(MAIN).toMatch(/ready\(\) \{ try \{ return safeStorage\.isEncryptionAvailable\(\); \}/);
+  });
+});
+
+describe('CBK-012 a last copy as the app closes', () => {
+  let cloud, pc;
+  beforeEach(async () => {
+    cloud = fakeCloud();
+    pc = computer(cloud);
+    await pc.backup.setUp('tok', pc.backup.proposeCode().code);
+    await pc.backup.run('tok', { reason: 'manual' });
+  });
+
+  it('sends nothing when the books did not change, and asks the cloud nothing', async () => {
+    const calls = [];
+    const quiet = { ...cloud, call: async (...a) => { calls.push(a); return cloud.call(...a); } };
+    const same = computer(quiet);
+    await same.backup.setUp('tok', same.backup.proposeCode().code, { replace: true });
+    await same.backup.run('tok', { reason: 'manual' });
+    calls.length = 0;
+    expect(await same.backup.runAtQuit('tok')).toEqual({ ok: true, skipped: 'unchanged' });
+    expect(calls).toEqual([]);
+  });
+
+  it('sends the books when they changed, and says why in the log', async () => {
+    pc.books = { ...pc.books, sqlite: { ...pc.books.sqlite, kv_store: [{ key: 'a', value: '2' }] } };
+    const before = cloud.state.backups.length;
+    const r = await pc.backup.runAtQuit('tok');
+    expect(r.ok).toBe(true);
+    expect(cloud.state.backups.length).toBe(before + 1);
+    expect(pc.logged.at(-1)).toMatchObject({ status: 'ok', reason: 'quit' });
+    // And then nothing more to send.
+    expect(await pc.backup.runAtQuit('tok')).toEqual({ ok: true, skipped: 'unchanged' });
+  });
+
+  it('never sends from a computer that holds no key, or was only given the code', async () => {
+    const before = cloud.state.backups.length;
+    const other = computer(cloud);
+    expect(await other.backup.runAtQuit('tok')).toEqual({ ok: true, skipped: 'locked' });
+    // Given the code on a second computer: it holds the key and has sent nothing yet.
+    const code = pc.backup.proposeCode().code;
+    const lone = fakeCloud();
+    const first = computer(lone);
+    await first.backup.setUp('tok', code);
+    await first.backup.run('tok', { reason: 'manual' });
+    const given = computer(lone, { books: { schemaVersion: 55, sqlite: { kv_store: [], source_documents: [] } } });
+    expect((await given.backup.unlock('tok', code)).ok).toBe(true);
+    const sent = lone.state.backups.length;
+    expect(await given.backup.runAtQuit('tok')).toEqual({ ok: true, skipped: 'first' });
+    expect(lone.state.backups.length).toBe(sent);
+    expect(cloud.state.backups.length).toBe(before);
+  });
+
+  it('a copy that cannot be sent is logged as failed and the app still closes', async () => {
+    pc.books = { ...pc.books, sqlite: { ...pc.books.sqlite, kv_store: [{ key: 'a', value: '3' }] } };
+    const down = createCloudBackup({
+      call: async () => { throw new Error('ENOTFOUND'); }, putBytes: cloud.putBytes, getBytes: cloud.getBytes, storageOrigin: ORIGIN,
+      buildBackup: () => pc.books, keyStore: { ready: () => true, get: () => pc.key, set: () => {}, clear: () => {} },
+      vault: { list: () => [], read: () => null, has: () => false, write: () => {} },
+      log: (e) => pc.logged.push(e), lastGood: () => null, appVersion: '9.9.9', companyId: 'c1',
+    });
+    const r = await down.runAtQuit('tok');
+    expect(r.ok).toBe(false);
+    expect(pc.logged.at(-1)).toMatchObject({ status: 'failed', reason: 'quit' });
+  });
+});
+
+describe('CBK-013 holding the close', () => {
+  const gate = (over = {}) => {
+    const timers = [];
+    const asked = [];
+    const g = createQuitGate({
+      live: true, hasKey: () => true, ask: () => asked.push(1), waitMs: 30000,
+      setTimer: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length - 1; },
+      clearTimer: (id) => { timers[id].cleared = true; },
+      ...over,
+    });
+    return { g, timers, asked };
+  };
+
+  it('holds the close once, asks the screen, and closes when the screen answers', () => {
+    const { g, timers, asked } = gate();
+    let closed = 0;
+    expect(g.hold(() => { closed += 1; })).toBe(true);
+    expect(asked.length).toBe(1);
+    expect(timers[0].ms).toBe(QUIT_BACKUP_WAIT_MS);
+    // A second close request while waiting is still held, and asks nothing more.
+    expect(g.hold(() => { closed += 10; })).toBe(true);
+    expect(asked.length).toBe(1);
+    g.done();
+    expect(closed).toBe(1);
+    expect(timers[0].cleared).toBe(true);
+    // The close that follows goes through, and a late answer does nothing.
+    expect(g.hold(() => { closed += 100; })).toBe(false);
+    g.done();
+    expect(closed).toBe(1);
+  });
+
+  it('closes by itself when the screen never answers', () => {
+    const { g, timers } = gate();
+    let closed = 0;
+    g.hold(() => { closed += 1; });
+    timers[0].fn();
+    expect(closed).toBe(1);
+    expect(g.hold(() => {})).toBe(false);
+  });
+
+  it('holds nothing while the backup is off, with no key, or with no screen to ask', () => {
+    expect(gate({ live: false }).g.hold(() => {})).toBe(false);
+    expect(gate({ hasKey: () => false }).g.hold(() => {})).toBe(false);
+    expect(gate({ hasKey: () => { throw new Error('keychain'); } }).g.hold(() => {})).toBe(false);
+    const none = gate({ ask: () => { throw new Error('no_window'); } });
+    expect(none.g.hold(() => {})).toBe(false);
+    expect(none.timers[0].cleared).toBe(true);
+    expect(none.g.hold(() => {})).toBe(false);
+  });
+
+  it('a close that throws is not held a second time', () => {
+    const { g } = gate();
+    g.hold(() => { throw new Error('window gone'); });
+    expect(() => g.done()).not.toThrow();
+    expect(g.state).toBe('done');
+  });
+
+  it('is wired on both ways an app closes, and only while a screen listens', () => {
+    const MAIN = read('main.js');
+    expect(MAIN).toMatch(/app\.on\('before-quit', \(e\) => \{ if \(quitGate\.hold\(\(\) => app\.quit\(\)\)\) e\.preventDefault\(\); \}\);/);
+    expect(MAIN).toMatch(/win\.on\('close', \(e\) => \{\s+if \(process\.platform === 'darwin'\) return;/);
+    expect(MAIN).toMatch(/hasKey: \(\) => \{ if \(!_quitScreenListening\) return false;/);
+    expect(MAIN).toMatch(/win\.webContents\.on\('did-start-loading', \(\) => \{ _quitScreenListening = false; \}\);/);
+    expect(MAIN).toContain("live: CLOUD_BACKUP_LIVE,");
+    expect(MAIN).toContain("cloudBackupHandle('cloudBackup:runAtQuit',   (svc, token) => svc.runAtQuit(token));");
+    const preload = fs.readFileSync(path.resolve(__dirname, '../../../preload.js'), 'utf8');
+    expect(preload).toContain("ipcRenderer.send('cloudBackup:quitListening', true);");
+    expect(preload).toContain("quitDone: () => ipcRenderer.send('cloudBackup:quitDone'),");
+    const client = fs.readFileSync(path.resolve(__dirname, '../../services/cloudBackupClient.js'), 'utf8');
+    expect(client).toMatch(/finally \{ api\.quitDone\(\); \}/);
+    const screen = fs.readFileSync(path.resolve(__dirname, '../../components/CloudBackupSection.jsx'), 'utf8');
+    for (const k of ['quitTitle', 'quitHint', 'quitNow']) expect(screen.split(`${k}:`).length, k).toBe(3);
   });
 });

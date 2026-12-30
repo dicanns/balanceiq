@@ -25,6 +25,16 @@ contextBridge.exposeInMainWorld('api', {
     run: (token, opts) => ipcRenderer.invoke('cloudBackup:run', token, opts),
     list: (token) => ipcRenderer.invoke('cloudBackup:list', token),
     runIfDue: (token) => ipcRenderer.invoke('cloudBackup:runIfDue', token),
+    runAtQuit: (token) => ipcRenderer.invoke('cloudBackup:runAtQuit', token),
+    // The app is closing and waits a moment for a last copy; quitDone lets it go.
+    onQuitNow: (cb) => {
+      const fn = () => { try { cb(); } catch (_) {} };
+      ipcRenderer.on('cloudBackup:quitNow', fn);
+      // The main process holds a close only while a screen is there to answer.
+      ipcRenderer.send('cloudBackup:quitListening', true);
+      return () => { ipcRenderer.removeListener('cloudBackup:quitNow', fn); ipcRenderer.send('cloudBackup:quitListening', false); };
+    },
+    quitDone: () => ipcRenderer.send('cloudBackup:quitDone'),
     testRestore: (token, opts) => ipcRenderer.invoke('cloudBackup:testRestore', token, opts),
     restore: (token, opts) => ipcRenderer.invoke('cloudBackup:restore', token, opts),
     history: (token) => ipcRenderer.invoke('cloudBackup:history', token),
@@ -288,6 +298,13 @@ contextBridge.exposeInMainWorld('api', {
     getMappingSuggestions:(names)        => ipcRenderer.invoke('coa:getMappingSuggestions', names),
     setItcPct:            (id, pct)      => ipcRenderer.invoke('coa:setItcPct', id, pct),
     rename:               (id, names)    => ipcRenderer.invoke('coa:rename', id, names),
+    setGifi:              (id, code)     => ipcRenderer.invoke('coa:setGifi', id, code),
+    suggestGifi:          ()             => ipcRenderer.invoke('coa:suggestGifi'),
+  },
+  accountant: {
+    // { start, end, lang, save }: the checks, and with save the ZIP written where the owner chooses.
+    package:        (opts)    => ipcRenderer.invoke('accountant:package', opts),
+    adjustingDraft: (entries) => ipcRenderer.invoke('accountant:adjustingDraft', entries),
   },
   cheques: {
     list:        (opts)          => ipcRenderer.invoke('cheques:list', opts),
@@ -492,6 +509,10 @@ contextBridge.exposeInMainWorld('api', {
     create: (data)        => ipcRenderer.invoke('asset:create', data),
     update: (id, data)    => ipcRenderer.invoke('asset:update', id, data),
     delete: (id)          => ipcRenderer.invoke('asset:delete', id),
+  },
+  depreciation: {
+    preview: (range) => ipcRenderer.invoke('depreciation:preview', range),
+    draft:   (range) => ipcRenderer.invoke('depreciation:draft', range),
   },
   cca: {
     classes:  ()                  => ipcRenderer.invoke('cca:classes'),

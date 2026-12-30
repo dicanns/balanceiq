@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
+import BookDepreciationCard from './BookDepreciationCard.jsx';
+import { STRAIGHT_LINE } from '../utils/depreciation.mjs';
 
 const T = {
   fr: {
@@ -32,6 +34,10 @@ const T = {
     proOnly: 'Disponible en version Pro',
     upgradeBtn: 'Passer a Pro',
     halfYearNote: 'Regle de la demi-annee appliquee a la premiere annee',
+    bookTitle: 'Amortissement comptable (états financiers)',
+    bookMethod: 'Méthode', bookNone: 'Aucun', bookStraight: 'Ligne droite',
+    bookLife: 'Durée (mois)', bookAccount: "Compte d'amortissement cumulé",
+    bookHelp: "Distinct de la classe DPA, qui sert à l'impôt. Demandez la durée à votre comptable.",
     classHelp: {
       '8':  'Classe 8 - Equipement divers (20% degressif)',
       '10': 'Classe 10 - Vehicules (30% degressif)',
@@ -71,6 +77,10 @@ const T = {
     proOnly: 'Available in Pro plan',
     upgradeBtn: 'Upgrade to Pro',
     halfYearNote: 'Half-year rule applied in first year',
+    bookTitle: 'Book depreciation (financial statements)',
+    bookMethod: 'Method', bookNone: 'None', bookStraight: 'Straight line',
+    bookLife: 'Life (months)', bookAccount: 'Accumulated depreciation account',
+    bookHelp: 'Separate from the CCA class, which is for tax. Ask your accountant for the life.',
     classHelp: {
       '8':  'Class 8 - Misc equipment (20% declining)',
       '10': 'Class 10 - Vehicles (30% declining)',
@@ -84,7 +94,7 @@ const T = {
 const fmtAmt = v => (v ?? 0).toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const currYear = () => new Date().getFullYear();
 
-const BLANK = { name: '', coa_account_id: '', cca_class: '8', acquisition_date: '', acquisition_cost: '', personal_use_pct: 0, disposal_date: '', disposal_proceeds: '', notes: '' };
+const BLANK = { name: '', coa_account_id: '', cca_class: '8', acquisition_date: '', acquisition_cost: '', personal_use_pct: 0, disposal_date: '', disposal_proceeds: '', notes: '', book_method: '', book_life_months: '', accumulated_account_id: '' };
 
 export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onUpgrade }) {
   const L = T[lang] || T.fr;
@@ -126,6 +136,9 @@ export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onU
         disposal_date: form.disposal_date || null,
         coa_account_id: parseInt(form.coa_account_id) || null,
         notes: form.notes || null,
+        book_method: form.book_method || null,
+        book_life_months: form.book_method ? (parseInt(form.book_life_months) || null) : null,
+        accumulated_account_id: form.book_method ? (parseInt(form.accumulated_account_id) || null) : null,
       };
       if (editId) {
         await window.api.assets.update(editId, payload);
@@ -161,6 +174,19 @@ export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onU
       setScheduleLoading(false);
     }
   };
+
+  // Choosing a method proposes the accumulated depreciation account that goes
+  // with the asset's own account in the standard chart (1500 with 1510, ...).
+  const contraAccounts = coaAccounts.filter(a => a.is_contra);
+  const setBookMethod = (method) => setForm(f => {
+    const next = { ...f, book_method: method };
+    if (method && !f.accumulated_account_id) {
+      const own = coaAccounts.find(a => String(a.id) === String(f.coa_account_id));
+      const pair = own && contraAccounts.find(a => Number(a.account_number) === Number(own.account_number) + 10);
+      if (pair) next.accumulated_account_id = pair.id;
+    }
+    return next;
+  });
 
   const card = { background: '#1e293b', border: '1px solid rgba(148,163,184,0.12)', borderRadius: 10, padding: '14px 16px', marginBottom: 12 };
   const btn = { padding: '6px 16px', borderRadius: 7, border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: 12, fontFamily: "'Satoshi',-apple-system,BlinkMacSystemFont,sans-serif" };
@@ -237,6 +263,31 @@ export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onU
               <div style={label}>{L.disposalProceeds}</div>
               <input type="number" min="0" step="0.01" style={{ ...input, width: '100%', boxSizing: 'border-box' }} value={form.disposal_proceeds || ''} onChange={e => setForm(f => ({ ...f, disposal_proceeds: e.target.value }))} />
             </div>
+            <div style={{ gridColumn: '1 / -1', borderTop: '1px solid rgba(148,163,184,0.12)', paddingTop: 10 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>{L.bookTitle}</div>
+              <div style={{ ...label, marginBottom: 8 }}>{L.bookHelp}</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr', gap: 12 }}>
+                <div>
+                  <div style={label}>{L.bookMethod}</div>
+                  <select style={{ ...input, width: '100%', boxSizing: 'border-box' }} value={form.book_method || ''} onChange={e => setBookMethod(e.target.value)}>
+                    <option value="">{L.bookNone}</option>
+                    <option value={STRAIGHT_LINE}>{L.bookStraight}</option>
+                  </select>
+                </div>
+                <div>
+                  <div style={label}>{L.bookLife}</div>
+                  <input type="number" min="1" max="1200" step="1" disabled={!form.book_method} style={{ ...input, width: '100%', boxSizing: 'border-box' }}
+                    value={form.book_life_months || ''} onChange={e => setForm(f => ({ ...f, book_life_months: e.target.value }))} />
+                </div>
+                <div>
+                  <div style={label}>{L.bookAccount}</div>
+                  <select disabled={!form.book_method} style={{ ...input, width: '100%', boxSizing: 'border-box' }} value={form.accumulated_account_id || ''} onChange={e => setForm(f => ({ ...f, accumulated_account_id: e.target.value }))}>
+                    <option value="">-- {lang === 'fr' ? 'Choisir' : 'Select'} --</option>
+                    {contraAccounts.map(a => <option key={a.id} value={a.id}>{a.account_number} {(lang === 'en' && a.name_en) ? a.name_en : a.name_fr}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
             <div style={{ gridColumn: '1 / -1' }}>
               <div style={label}>{L.notes}</div>
               <input style={{ ...input, width: '100%', boxSizing: 'border-box' }} value={form.notes || ''} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
@@ -270,7 +321,7 @@ export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onU
                   <td style={{ padding: '5px 6px', color: '#94a3b8', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{a.acquisition_date}</td>
                   <td style={{ padding: '5px 6px', color: '#e2e8f0', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace,monospace' }}>{fmtAmt(a.acquisition_cost)}</td>
                   <td style={{ padding: '5px 6px', textAlign: 'right', display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
-                    <button onClick={() => { setEditId(a.id); setForm({ name: a.name, coa_account_id: a.coa_account_id || '', cca_class: a.cca_class, acquisition_date: a.acquisition_date, acquisition_cost: a.acquisition_cost, personal_use_pct: a.personal_use_pct || 0, disposal_date: a.disposal_date || '', disposal_proceeds: a.disposal_proceeds || '', notes: a.notes || '' }); }}
+                    <button onClick={() => { setEditId(a.id); setForm({ name: a.name, coa_account_id: a.coa_account_id || '', cca_class: a.cca_class, acquisition_date: a.acquisition_date, acquisition_cost: a.acquisition_cost, personal_use_pct: a.personal_use_pct || 0, disposal_date: a.disposal_date || '', disposal_proceeds: a.disposal_proceeds || '', notes: a.notes || '', book_method: a.book_method || '', book_life_months: a.book_life_months || '', accumulated_account_id: a.accumulated_account_id || '' }); }}
                       style={{ ...btn, padding: '3px 8px', background: 'rgba(148,163,184,0.08)', color: '#94a3b8', fontSize: 10 }}>
                       {lang === 'fr' ? 'Modifier' : 'Edit'}
                     </button>
@@ -282,6 +333,8 @@ export default function ImmobilisationsTab({ lang = 'fr', canUsePro = false, onU
           </table>
         )}
       </div>
+
+      <BookDepreciationCard lang={lang} refreshKey={assets} styles={{ card, btn, input }} />
 
       {/* CCA Schedule */}
       <div style={{ ...card, marginTop: 8 }}>

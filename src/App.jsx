@@ -74,7 +74,7 @@ import { inboxApi } from './services/billInbox.js';
 import { BILL_INBOX_LIVE } from './inbox/live.mjs';
 import { CLOUD_BACKUP_LIVE } from './backup/live.mjs';
 import { cloudBackupApi } from './services/cloudBackupClient.js';
-import CloudBackupSection,{CloudBackupNotice} from './components/CloudBackupSection.jsx';
+import CloudBackupSection,{CloudBackupNotice,CloudBackupQuit} from './components/CloudBackupSection.jsx';
 import { CREDIT_NOTE_REASONS, OTHER_REASON, canonicalCreditNoteReason, creditNoteReasonLabel, isRemittanceDeductionReason } from './utils/creditNoteReasons.mjs';
 import CompanyPlanGate from './components/CompanyPlanGate.jsx';
 import RemindersTab from './components/RemindersTab.jsx';
@@ -8953,7 +8953,7 @@ function AppInner(){
                 </button>
               ))}
             </div>);
-          })()}{/* ── DATE NAV ── */}<div style={{padding:"8px 20px 0"}}>{CLOUD_BACKUP_LIVE&&canUse('cloudBackup')&&cloudUser&&<CloudBackupNotice lang={lang}/>}{/* Tab banners - first visit only */}
+          })()}{/* ── DATE NAV ── */}<div style={{padding:"8px 20px 0"}}>{CLOUD_BACKUP_LIVE&&<CloudBackupQuit lang={lang} allowed={canUse('cloudBackup')&&!!cloudUser}/>}{CLOUD_BACKUP_LIVE&&canUse('cloudBackup')&&cloudUser&&<CloudBackupNotice lang={lang}/>}{/* Tab banners - first visit only */}
  {at("operations","daily")&&<TabBanner title={T.bannerDailyTitle} desc={T.bannerDailyDesc} settingsHint={T.bannerDailySettings} dismissed={dismissedBanners.has("daily")} onDismiss={()=>dismissBanner("daily")}/>}
  {at("operations","monthly")&&<TabBanner title={T.bannerMonthlyTitle} desc={T.bannerMonthlyDesc} settingsHint={T.bannerMonthlySettings} dismissed={dismissedBanners.has("monthly")} onDismiss={()=>dismissBanner("monthly")}/>}
  {at("today","encaisse")&&<TabBanner title={T.bannerEncaisseTitle} desc={T.bannerEncaisseDesc} settingsHint={T.bannerEncaisseSettings} dismissed={dismissedBanners.has("encaisse")} onDismiss={()=>dismissBanner("encaisse")}/>}

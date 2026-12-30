@@ -147,7 +147,36 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
   `src/__tests__/accounting/referenceCompany.test.js` enters it through the app's
   own functions and compares sales, taxes, trial balance and net income to the
   cent. A change to how anything posts must keep it green, or change the
-  worksheet for a stated reason. Invented names only.
+  worksheet for a stated reason. Invented names only. Tests that need a full set
+  of books load it with `src/__tests__/accounting/helpers/referenceCompany.js`.
+- `src/utils/accountantPackage.mjs` -- the package for the accountant (Books,
+  Year end): trial balance with opening, movement and closing, ledger detail,
+  GIFI summary, adjusting entries, statements, aging, bank, GST/QST, fixed
+  assets, reopened periods, in French or English. `accountantPackageData` in
+  database.js reads the ledger; this module shapes the reports and checks each
+  one against the trial balance (`checks`; a report that disagrees says so in
+  the index, it is never hidden). `accountantPackageFile.mjs` adds the workbook
+  and writes the ZIP (`zipStore.mjs`, no library). It is saved on the computer
+  where the owner chooses and sent nowhere. Income accounts are not closed at
+  year end, so earlier years' results show on one line under equity. The
+  accountant's adjusting entries come back through `readAdjustingEntries` and
+  `adjustingEntriesDraft`: drafts only, all of them or none, posted by the
+  owner in the Journal.
+- `src/utils/gifi.mjs` -- GIFI codes (CRA guide RC4088): `gifiCodes.mjs` is the
+  guide's list (generated, never edited by hand), an account carries one code
+  (`chart_of_accounts.gifi_code`), totals are worked out and never typed. The
+  codes the standard chart starts with are `GIFI_STANDARD` in migrations.js
+  (frozen once shipped). `GIFI_MAPPING_REVIEWED` stays false, and every place
+  that shows the codes says they are unreviewed, until an accountant signs the
+  mapping off. An entry's kind (`journal_entries.entry_kind`: normal, adjusting,
+  import) is in `journalSources.mjs`.
+- `src/utils/depreciation.mjs` -- book depreciation of the fixed assets
+  (straight line, whole months, set per asset: method, life, accumulated
+  account; nothing assumed). `depreciationDraft` writes one draft adjusting
+  entry per period (`source_type 'depreciation'`, `source_id` start:end) and
+  refuses dates already covered. It never posts. Tax CCA is a separate
+  schedule and is never posted. The entry that takes a disposed asset off the
+  books is not built.
 - `src/connector/` -- the AI connector: a local MCP server in the main process
   (127.0.0.1 only, off until enabled in Settings, access key on every call).
   `tools/*.mjs` are the actions an AI may take. A tool calls the existing data
@@ -191,8 +220,11 @@ npm run scan:semgrep           # semgrep security scan (slow -- run before big P
   real restore goes through `restoreBackupData` in main.js, the same path as a
   backup file. A computer that was only given the code sends nothing on its own
   until the owner restores or backs up from it, so empty books never take the
-  place of the real ones. A file the main process loads must be in `build.files` of
-  package.json (SHELL-002 checks it).
+  place of the real ones. Closing the app sends a last copy when the books
+  changed since the last one (`runAtQuit`, held by `src/backup/quitGate.mjs`):
+  the close waits at most 30 seconds, only when a screen is there to answer,
+  and "Close now" skips it. A file the main process loads must be in
+  `build.files` of package.json (SHELL-002 checks it).
 - `supabase/functions/` -- Deno edge functions
 - `supabase/functions/_shared/auth.ts` -- shared `requireOrgMember` helper
 

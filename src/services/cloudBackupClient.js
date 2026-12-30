@@ -69,6 +69,25 @@ export const cloudBackupApi = {
     setAttention(null);
   },
 
+  // The app is closing: one more copy if the books changed, then let it close.
+  // `allowed` is false when this plan or sign-in has no cloud backup. Returns
+  // the way to stop listening.
+  onQuit(allowed, onStart) {
+    const api = typeof window !== 'undefined' ? window.api?.cloudBackup : null;
+    if (!api || typeof api.onQuitNow !== 'function' || typeof api.quitDone !== 'function') return () => {};
+    return api.onQuitNow(async () => {
+      try {
+        if (allowed()) {
+          try { onStart && onStart(); } catch (_) { /* a listener of the screen */ }
+          await invoke('runAtQuit');
+        }
+      } finally { api.quitDone(); }
+    });
+  },
+  closeNow() {
+    try { window.api?.cloudBackup?.quitDone?.(); } catch (_) { /* closing anyway */ }
+  },
+
   // The notice shown across the app follows what the Settings card just read.
   noteStatus(st) {
     if (!st || !st.ok) return;

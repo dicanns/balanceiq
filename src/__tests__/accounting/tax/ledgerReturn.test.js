@@ -470,7 +470,6 @@ describe('TAXL-008 the database keeps what was filed', () => {
 
   it('migration 57 adds only what is missing and can be restored over', () => {
     expect(MIGRATIONS.find((m) => m.version === 57)).toMatchObject({ restoreSafe: true });
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(57);
     expect(keyed('sales_tax_payable')).toMatchObject({ account_number: '2150', type: 'liability', is_system: 1 });
     ensureTaxAccounts(db);
     expect(db.prepare(`SELECT COUNT(*) AS n FROM chart_of_accounts WHERE system_key='sales_tax_payable'`).get().n).toBe(1);

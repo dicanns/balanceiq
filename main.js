@@ -31,7 +31,8 @@ Sentry.init({
 const {
   storageGet, storageSet, storageGetAll,
   DOCUMENT_KINDS, withTransaction, documentsList, documentsListReconciled, documentsSaveChanges, documentsReplaceAll, booksCheck,
-  stripApiConfigSecrets, mergeApiConfigSecrets, incomeStatement, coaSetItcPct, coaRename,
+  stripApiConfigSecrets, mergeApiConfigSecrets, incomeStatement, coaSetItcPct, coaRename, coaSetGifi, coaSuggestGifi,
+  accountantPackageData, adjustingEntriesDraft, depreciationPreview, depreciationDraft,
   fiscalYearEndGet, fiscalYearEndSet, fiscalYearList, fiscalYearClose, fiscalYearReopen, openingBalancesPreview, openingBalancesPost,
   supplierBillPost, supplierBillUnpost, supplierBillPostPayment, supplierBillSubledger,
   supplierBillRepairTaxAccounts,
@@ -1381,6 +1382,12 @@ function createWindow() {
       ...(companies.partitionFor(ACTIVE_COMPANY) ? { partition: companies.partitionFor(ACTIVE_COMPANY) } : {}),
     },
   });
+  win.webContents.on('did-start-loading', () => { _quitScreenListening = false; });
+  // Windows and Linux: closing the window is the quit, so the hold is here.
+  win.on('close', (e) => {
+    if (process.platform === 'darwin') return;
+    try { if (quitGate.hold(() => { try { win.close(); } catch (_) {} })) e.preventDefault(); } catch (_) {}
+  });
 
   const isDev = !app.isPackaged && process.env.NODE_ENV !== 'test';
 
@@ -2677,6 +2684,64 @@ ipcMain.handle('ledger:opening:preview',   (_e, asOf, targets)     => openingBal
 ipcMain.handle('ledger:opening:post',      (_e, asOf, targets)     => openingBalancesPost(asOf, targets || {}));
 ipcMain.handle('coa:setItcPct', (_e, id, pct) => coaSetItcPct(id, pct));
 ipcMain.handle('coa:rename',    (_e, id, names) => coaRename(id, names || {}));
+ipcMain.handle('coa:setGifi',   (_e, id, code) => coaSetGifi(id, code));
+ipcMain.handle('coa:suggestGifi', () => coaSuggestGifi());
+
+// ── The package for the accountant ──────────────────────────────────────────
+// Read from the ledger for the dates asked, checked against the trial balance,
+// and (with save) written as one ZIP where the owner chooses. Nothing leaves
+// the computer: the owner sends the file. Without save it only reports the
+// checks, so the screen can show them before a file is made.
+ipcMain.handle('accountant:package', async (_e, opts = {}) => {
+  const lang = opts.lang === 'en' ? 'en' : 'fr';
+  const data = accountantPackageData({ start: opts.start, end: opts.end });
+  if (!data.ok) return data;
+  const { buildPackage, packageName } = require('./src/utils/accountantPackage.mjs');
+  const { receivablesFromBooks, packageZip } = require('./src/utils/accountantPackageFile.mjs');
+  const { sourceLabel } = require('./src/utils/journalSources.mjs');
+  let clients = [];
+  try { const parsed = JSON.parse(storageGet('dicann-fac-clients')?.value || '[]'); if (Array.isArray(parsed)) clients = parsed; } catch (_) {}
+  const company = activeCompanyName() || '';
+  const now = new Date();
+  const madeOn = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const pkg = buildPackage(data, {
+    lang, company, appVersion: app.getVersion(), madeOn, sourceLabel,
+    receivables: receivablesFromBooks(documentsList('facture') || [], clients, data.end),
+  });
+  const result = {
+    ok: true, start: data.start, end: data.end, agrees: pkg.ok,
+    checks: pkg.checks.map(c => ({ key: c.key, label: c.label, ok: c.ok, differenceCents: c.differenceCents, strict: c.strict })),
+    notes: pkg.notes,
+    netIncomeCents: pkg.summary.netIncome, accounts: pkg.summary.accounts, lines: pkg.summary.lines,
+    withoutGifi: pkg.summary.gifiWithoutCode.length,
+  };
+  if (!opts.save) return result;
+  const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.getFocusedWindow(), {
+    title: pkg.words.title,
+    defaultPath: path.join(app.getPath('documents'), packageName(company, data.end)),
+    filters: [{ name: 'ZIP', extensions: ['zip'] }],
+  });
+  if (canceled || !filePath) return { ...result, cancelled: true };
+  try {
+    const zip = await packageZip(pkg);
+    const tmp = `${filePath}.tmp`;
+    fs.writeFileSync(tmp, zip);
+    fs.renameSync(tmp, filePath);
+    return { ...result, saved: true, path: filePath };
+  } catch (e) {
+    return { ...result, ok: false, error: 'write_failed', detail: e.message };
+  }
+});
+
+// The accountant's adjusting entries, already read from their file by the
+// screen: written as drafts only. The owner opens each one in the Journal and
+// posts it there.
+ipcMain.handle('accountant:adjustingDraft', (_e, entries) => adjustingEntriesDraft(entries));
+
+// Book depreciation of a period: what each asset comes to, and the draft entry
+// (never posted from here; the owner posts it in the Journal).
+ipcMain.handle('depreciation:preview', (_e, range) => depreciationPreview(range || {}));
+ipcMain.handle('depreciation:draft',   (_e, range) => depreciationDraft(range || {}));
 ipcMain.handle('supplier:bill:subledger', (_e, asOf) => supplierBillSubledger(asOf));
 ipcMain.handle('bank:needsCategorizing', () => bankNeedsCategorizingCount());
 ipcMain.handle('onboarding:facts', () => firstRunFacts());
@@ -3482,6 +3547,27 @@ cloudBackupHandle('cloudBackup:unlock',      (svc, token, code) => svc.unlock(to
 cloudBackupHandle('cloudBackup:run',         (svc, token, opts) => svc.run(token, { reason: 'manual', confirmFirst: opts?.confirmFirst === true }));
 cloudBackupHandle('cloudBackup:list',        (svc, token) => svc.list(token), { exclusive: false });
 cloudBackupHandle('cloudBackup:runIfDue',    (svc, token) => svc.runIfDue(token));
+cloudBackupHandle('cloudBackup:runAtQuit',   (svc, token) => svc.runAtQuit(token));
+
+// One more copy as the app closes (src/backup/quitGate.mjs). The close is held
+// once, for a bounded time, and only on a computer that already backs up; the
+// screen answers on 'cloudBackup:quitDone' whatever happened.
+const { createQuitGate } = require('./src/backup/quitGate.mjs');
+// True while the screen has said it will answer; a screen that is loading, on
+// the lock screen or gone is never waited for.
+let _quitScreenListening = false;
+ipcMain.on('cloudBackup:quitListening', (_e, on) => { _quitScreenListening = on === true; });
+const quitGate = createQuitGate({
+  live: CLOUD_BACKUP_LIVE,
+  hasKey: () => { if (!_quitScreenListening) return false; const k = cloudBackupKeyStore.get(); return !!(k && k.auto); },
+  ask: () => {
+    if (!mainWindow || mainWindow.isDestroyed()) throw new Error('no_window');
+    mainWindow.webContents.send('cloudBackup:quitNow');
+  },
+});
+ipcMain.on('cloudBackup:quitDone', () => quitGate.done());
+// macOS: quitting leaves the window open until the quit goes through.
+app.on('before-quit', (e) => { if (quitGate.hold(() => app.quit())) e.preventDefault(); });
 cloudBackupHandle('cloudBackup:testRestore', (svc, token, opts) => svc.testRestore(token, { id: cloudCopyId(opts?.id), code: cloudCode(opts?.code) || null }));
 cloudBackupHandle('cloudBackup:restore',     async (svc, token, opts) => {
   const res = await svc.restore(token, { id: cloudCopyId(opts?.id), code: cloudCode(opts?.code) || null });

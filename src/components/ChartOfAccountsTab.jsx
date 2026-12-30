@@ -1,3 +1,4 @@
+import { gifiName, isAssignableGifi, GIFI_MAPPING_REVIEWED } from '../utils/gifi.mjs';
 import React, { useState, useEffect, useRef } from 'react';
 import ColumnMapper, { rolesFromMap, mapFromRoles } from './ColumnMapper.jsx';
 import { parseCsvLines, inferCoaColumns } from '../utils/importParse.mjs';
@@ -17,6 +18,13 @@ const UI = {
     rename: 'Renommer',
     builtinNote: "Compte intégré : vous pouvez changer son nom, mais pas son numéro ni son type. Le code comptabilise les factures au 4000 et les comptes clients au 1100 par numéro, et les rapports regroupent par type.",
     itcLabel: 'CTI',
+    gifiCol: 'IGRF',
+    gifiHelp: "Code de l'Index général des renseignements financiers (guide RC4088 de l'ARC). Il sert au dossier pour votre comptable et à la déclaration de revenus de la société.",
+    gifiMissing: (n) => `${n} compte${n > 1 ? 's' : ''} sans code IGRF`,
+    gifiSuggest: 'Proposer les codes',
+    gifiSuggested: (n) => (n ? `${n} code${n > 1 ? 's' : ''} ajouté${n > 1 ? 's' : ''}.` : 'Aucun code à proposer pour ces comptes : choisissez-les avec votre comptable.'),
+    gifiUnknown: "Ce code n'est pas dans la liste de l'ARC, ou c'est un total.",
+    gifiUnreviewed: "Les codes proposés viennent du guide de l'ARC et n'ont pas été revus par un comptable. Faites-les valider par le vôtre.",
     itcHelp: "Part de la TPS/TVQ payée sur ce compte qui peut être réclamée. 100 % pour la plupart des dépenses; les repas et représentation sont limités à 50 %. Validez avec votre comptable.",
     search:        'Rechercher un compte…',
     simplified:    'Mode simplifié',
@@ -70,6 +78,13 @@ const UI = {
     rename: 'Rename',
     builtinNote: "Built-in account: you can change its name, but not its number or type. Invoices post to 4000 and receivables to 1100 by number, and reports group by type.",
     itcLabel: 'ITC',
+    gifiCol: 'GIFI',
+    gifiHelp: 'Code from the General Index of Financial Information (CRA guide RC4088). It is used by the package for your accountant and by the corporate tax return.',
+    gifiMissing: (n) => `${n} account${n > 1 ? 's' : ''} without a GIFI code`,
+    gifiSuggest: 'Suggest codes',
+    gifiSuggested: (n) => (n ? `${n} code${n > 1 ? 's' : ''} added.` : 'No code to suggest for these accounts: choose them with your accountant.'),
+    gifiUnknown: 'This code is not in the CRA list, or it is a total.',
+    gifiUnreviewed: 'The suggested codes come from the CRA guide and have not been reviewed by an accountant. Have yours confirm them.',
     itcHelp: "Share of the GST/QST paid on this account that can be claimed. 100% for most expenses; meals and entertainment are limited to 50%. Confirm with your accountant.",
     search:        'Search accounts…',
     simplified:    'Simplified mode',
@@ -246,6 +261,29 @@ function AccountModal({ account, lang, onSave, onClose, C = { text:'#e2e8f0', su
   );
 }
 
+// One account's GIFI code: four digits, saved when the field is left, with the
+// CRA's name for the item beside it so a wrong code is seen at once.
+function GifiCell({ acct, lang, onSave, unknown, C }) {
+  const [value, setValue] = useState(acct.gifi_code || '');
+  const [bad, setBad] = useState(false);
+  useEffect(() => { setValue(acct.gifi_code || ''); setBad(false); }, [acct.gifi_code]);
+  const commit = async () => { setBad(!(await onSave(acct, value))); };
+  const shown = gifiName(value, lang);
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: 260 }}>
+      <input value={value} maxLength={4} inputMode="numeric" disabled={!!acct.is_archived}
+        onChange={e => { setValue(e.target.value.replace(/\D/g, '')); setBad(false); }}
+        onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') e.target.blur(); }}
+        title={bad ? unknown : shown}
+        style={{ width: 48, background: '#0f1119', border: `1px solid ${bad ? '#b91c1c' : value ? C.border : '#a1791f'}`, borderRadius: 4,
+          color: C.text, fontSize: 12, padding: '2px 5px', fontFamily: 'monospace' }} />
+      <span style={{ color: bad ? '#f87171' : C.sub, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {bad ? unknown : shown}
+      </span>
+    </span>
+  );
+}
+
 export default function ChartOfAccountsTab({ lang = 'fr', t: theme }) {
   const C = {
     text:   theme?.text       ?? '#e2e8f0',
@@ -303,6 +341,29 @@ export default function ChartOfAccountsTab({ lang = 'fr', t: theme }) {
     setAccounts(prev => prev.map(a => a.id === acct.id ? { ...a, itc_pct: pct } : a));
     try { await window.api?.coa?.setItcPct(acct.id, pct); } catch (_) { load(); }
   }
+
+  // The GIFI code is written when the field is left; a code the CRA list does
+  // not have is refused there and the account keeps the one it had.
+  const [gifiMsg, setGifiMsg] = useState('');
+  async function handleGifi(acct, value) {
+    const code = String(value || '').trim();
+    if (code === (acct.gifi_code || '')) return true;
+    if (code && !isAssignableGifi(code)) return false;
+    try {
+      const r = await window.api?.coa?.setGifi(acct.id, code);
+      if (!r?.ok) return false;
+      setAccounts(prev => prev.map(a => a.id === acct.id ? { ...a, gifi_code: r.gifi_code } : a));
+      return true;
+    } catch (_) { load(); return false; }
+  }
+  async function handleSuggestGifi() {
+    try {
+      const r = await window.api?.coa?.suggestGifi();
+      setGifiMsg(t.gifiSuggested((r?.filled || []).length));
+      load();
+    } catch (_) { load(); }
+  }
+  const withoutGifi = accounts.filter(a => !a.is_archived && !a.gifi_code).length;
 
   async function handleArchive(acct) {
     if (!window.api?.coa || !confirm(t.archiveConfirm(acct.account_number, acct.name_fr))) return;
@@ -403,6 +464,17 @@ export default function ChartOfAccountsTab({ lang = 'fr', t: theme }) {
         <button onClick={() => setModal('create')} style={btnPrimStyle}>{t.addAccount}</button>
       </div>
 
+      {(withoutGifi > 0 || gifiMsg) && (
+        <div style={{ marginBottom: 16, padding: '10px 14px', background: '#11131c', border: `1px solid ${C.border}`, borderRadius: 8, fontSize: 12.5, color: C.sub, lineHeight: 1.5 }}>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {withoutGifi > 0 && <span style={{ color: '#fbbf24', fontWeight: 600 }}>{t.gifiMissing(withoutGifi)}</span>}
+            {withoutGifi > 0 && <button onClick={handleSuggestGifi} style={btnSecStyle}>{t.gifiSuggest}</button>}
+            {gifiMsg && <span style={{ color: C.text }}>{gifiMsg}</span>}
+          </div>
+          <div style={{ marginTop: 4 }}>{t.gifiHelp}{!GIFI_MAPPING_REVIEWED ? ` ${t.gifiUnreviewed}` : ''}</div>
+        </div>
+      )}
+
       {mapLines.length > 0 && (() => {
         const p = mapPreview();
         const known = ['asset','liability','equity','revenue','cogs','expense'];
@@ -462,6 +534,7 @@ export default function ChartOfAccountsTab({ lang = 'fr', t: theme }) {
                 <th style={thStyle}>{lang === 'fr' ? 'N°' : '#'}</th>
                 <th style={thStyle}>{lang === 'fr' ? 'Nom' : 'Name'}</th>
                 <th style={thStyle}>{lang === 'fr' ? 'Fiscal' : 'Tax'}</th>
+                <th style={thStyle} title={t.gifiHelp}>{t.gifiCol}</th>
                 <th style={thStyle}></th>
               </tr>
             </thead>
@@ -495,6 +568,9 @@ export default function ChartOfAccountsTab({ lang = 'fr', t: theme }) {
                         <span style={{ color:C.sub, fontSize:11, marginLeft:2 }}>%</span>
                       </span>
                     )}
+                  </td>
+                  <td style={tdStyle}>
+                    <GifiCell acct={acct} lang={lang} onSave={handleGifi} unknown={t.gifiUnknown} C={C} />
                   </td>
                   <td style={{ ...tdStyle, textAlign:'right', whiteSpace:'nowrap' }}>
                     {!acct.is_archived && (
